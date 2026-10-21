@@ -28,6 +28,8 @@
 
 **Changes from v0.14** Implement batch OCR pipeline and CLI
 
+**Changes from v0.16** Structure detection, the chunker, chunk persistence, and the chunking stage are implemented (STORY-4.1 to 4.4, 4.10). Adds the canonical text and structure map design (Section 6.4), the `chunking` package, and the `chunk` run stage.
+
 **Changes from v0.15** Documents on the `external` route receive an `external_record` at ingestion and on reclassification (STORY-2.8). Adds `EXTERNAL_SYSTEMS` and the startup check that every class routed `external` has a named system.
 
 ---
@@ -466,6 +468,92 @@ cache/<source-sha256>-p<page:04d>-<engine-tag>.json
 
 ---
 
+## 6.4 Chunking Components
+
+### 6.4.1 Canonical Text
+
+Each extractor produces a different shape (PDF pages, Word blocks, one OCR
+page for an image). The chunker works on one representation: the
+**canonical text**, a single string rebuilt deterministically from the
+extraction, and a sequence of **segments** mapping ranges of it back to
+pages or blocks (`chunking/text.py`).
+
+| Format | Canonical text | Segments |
+|--------|----------------|----------|
+| PDF | Page texts joined with a form feed (`\f`) | One per page; OCR text substitutes for a page with no usable text layer, with its confidence |
+| DOCX | Block texts joined with a blank line | One per block, typed heading, paragraph, or table row |
+| Image | The OCR text | One page, with its confidence |
+
+Chunk character offsets index into the canonical text, and a chunk's text is
+always `canonical[char_start:char_end]`. A viewer can rebuild the same string
+from the original and highlight the passage; for a PDF, page-relative offsets
+are the canonical offset minus the page segment's `char_start`.
+
+### 6.4.2 Structure Map
+
+Structure detection (`chunking/structure.py`) turns the canonical text into
+an ordered sequence of **units**: headings, numbered paragraphs, plain
+paragraphs, and table rows, each with page and character range. Rules:
+
+| Signal | Effect |
+|--------|--------|
+| Word heading style | Heading unit, with its level |
+| Short line in capitals, no lowercase (page text) | Heading unit, level 1 |
+| Line starting with a paragraph marker: `1.` `12)` `1.2` `1.2.3` `(3)` `[4]` `(a)` `(iv)` | Starts a numbered paragraph; the number is recorded as written |
+| Blank line or page break | Ends the current unit |
+| Any other line | Continues the current unit |
+
+A single number needs a dot or bracket (`3.` or `3)`), so a date such as
+`3 May` is not a marker. Units never span pages or blocks.
+
+### 6.4.3 Chunker
+
+The chunker (`chunking/chunker.py`) is a pure function of the structure map
+and the `[chunking]` settings:
+
+```mermaid
+flowchart TD
+    A[Units in document order] --> B{Unit longer than max_chars?}
+    B -- No --> C[Pack with preceding units<br/>until max_chars would be exceeded]
+    B -- Yes --> D[Split at sentence boundaries<br/>into windows of at most max_chars]
+    D --> E[Each window after the first repeats<br/>the trailing sentences that fit in overlap_chars]
+    C --> F{Heading?}
+    F -- Yes --> G[Start a new chunk:<br/>a heading stays with the text it introduces]
+    F -- No --> H[Continue current chunk]
+    E --> I[Each window is its own chunk;<br/>never packed with neighbours]
+    G --> J[Chunk: ordinal, offsets, page range,<br/>lowest OCR confidence]
+    H --> J
+    I --> J
+```
+
+**Rules:**
+
+- A chunk may span pages (`page_start` to `page_end`) but never a heading.
+- Sentence boundaries are `.`, `!`, or `?` followed by whitespace, except after a paragraph marker or a common abbreviation (`Mr.`, `No.`, `para.`, `Ltd.`, and similar).
+- A single sentence longer than `max_chars` stays whole; it is the only way a chunk exceeds the limit.
+- `ocr_confidence` is the lowest confidence of any OCR page the chunk draws on, or null where no OCR text is involved.
+- `chunk_method` records `CHUNK_METHOD` (`structure-v1`), bumped when these rules change so old chunks can be told from new.
+
+### 6.4.4 Persistence and the Chunk Stage
+
+`chunking/persist.py` compares the new chunks with those stored for the
+document. If they are identical, nothing is written and chunk IDs are kept,
+so existing embeddings stay valid. Otherwise the old chunks are deleted
+(FTS5 follows by trigger), their vectors are removed from every embedding
+table (vector tables carry no foreign key), and the new set is inserted in
+one transaction.
+
+The chunk stage (`python -m document_store.chunking`) runs over every
+top-level document on a content route (`local_only` or `standard`) with a
+chunkable type (PDF, DOCX, image). Documents on the `external` and
+`index_only` routes are never candidates, so they never receive chunks
+(STORY-4.10). OCR text comes from the OCR cache; a page not yet cached is
+OCR'd during the run, so the stage does not require an earlier OCR run. Each
+run is recorded in `processing_run` with stage `chunk`, `model_id` set to the
+chunk method, and the chunking settings in `parameters`.
+
+---
+
 ## 7. Data Model
 
 ### 7.1 Conceptual Entity Relationships
@@ -723,7 +811,7 @@ flowchart TD
 - Classification requires the file to be located beneath the configured originals root; a path outside it cannot be classified and is rejected before registration proceeds.
 - Per-file failures (I/O errors, database errors) are caught and logged individually; a single failing file does not stop the rest of the run.
 - A document whose route is `external` receives an `external_record` (Section 7.4) and nothing else: no OCR, chunking, embedding, or extraction is performed on it. `index_only` documents are likewise registered only.
-- Chunking, embedding, and extraction are not yet wired into this pipeline; they begin in EPIC-4.
+- Chunking runs as a separate stage after ingestion (Section 6.4.4); embedding and extraction are not yet wired in.
 
 ### 8.2.1 Ingestion CLI
 
@@ -789,6 +877,7 @@ flowchart TD
 - Quoted reply text is removed from email bodies before chunking. The quoted text remains available in the source file.
 - Each chunk retains character offsets so the interface can highlight the exact passage in the original.
 - Chunks from low-confidence OCR carry `ocr_confidence` so that search results can indicate reliability.
+- The implemented rules, including packing of small units and the abbreviation handling in sentence splitting, are in Section 6.4.
 
 ### 8.5 Embedding Generation
 
@@ -990,7 +1079,7 @@ Every processing run is recorded in `processing_run`:
 
 | Field | Content |
 |-------|---------|
-| `stage` | Name of the stage (e.g. `ingest`; later `extract`, `ocr`, `embed`, `extract_entities`) |
+| `stage` | Name of the stage (`ingest`, `ocr`, `chunk`; later `embed`, `extract_entities`) |
 | `model_id` | Model used, where applicable |
 | `parameters` | JSON: run inputs, plus a `summary` object once the run completes |
 | `started_at` | Set when the run begins |
@@ -1136,6 +1225,7 @@ src/document_store/
 │   ├── routing.py         # doc_class → processing_route
 │   ├── documents.py       # document records and route changes
 │   ├── external.py        # external_record for documents handled by another tool
+│   ├── candidates.py      # documents a content stage may read; original lookup by hash
 │   ├── review.py          # classification review
 │   ├── runlog.py          # processing_run records
 |   ├── ocr_flags.py       # review ocr pages
@@ -1151,12 +1241,20 @@ src/document_store/
 │   ├── ocr_pipeline.py    # OCR orchestration
 │   ├── ocr_cli.py         # python -m document_store.ocr_cli
 │   └── ocr.py             # OCR cache, fallback, page and image OCR
+├── chunking/
+│   ├── text.py            # canonical text and segments (Section 6.4.1)
+│   ├── structure.py       # structure map: headings, numbered paragraphs (6.4.2)
+│   ├── chunker.py         # packing and sentence splitting (6.4.3)
+│   ├── persist.py         # idempotent chunk storage (6.4.4)
+│   ├── pipeline.py        # chunk stage over candidate documents
+│   └── cli.py             # python -m document_store.chunking
 └── ocr/
     ├── paddle.py          # PaddleOCR wrapper
-    └── tesseract.py       # Tesseract fallback
+    ├── tesseract.py       # Tesseract fallback
+    └── lazy.py            # engine that loads models on first use
 ```
 
-**Layering:** `extract` depends on `ocr` and not the reverse; `ingest` depends on `db` and `constants` and does not depend on `extract` until chunking is wired in (EPIC-4). The extractor classes depend only on ocr, and the two entry-point modules may import ingest and db
+**Layering:** `extract` depends on `ocr` and not the reverse; `ingest` depends on `db` and `constants` and not on `extract`; `chunking` depends on `extract`, `ingest`, and `db`. The extractor classes depend only on `ocr`. Entry-point modules (`ingest/cli.py`, `extract/ocr_cli.py`, `chunking/cli.py`) may import from any package.
 
 ### 10.1.1 File Layout
 
@@ -1190,8 +1288,8 @@ The configuration file is read at startup. It is local to each machine and exclu
 | `[models]` | `embedding_dimensions` | `1024` | Vector length for the embedding model | Creates a new vector table |
 | `[models]` | `extraction` | `"qwen2.5:7b-instruct"` | Entity and event extraction model | Recorded per processing run |
 | `[models]` | `generation` | `"qwen2.5:7b-instruct"` | Answer generation model | Recorded per processing run |
-| `[chunking]` | `max_chars` | `2000` | Maximum characters per chunk | Affects chunks created after change; re-chunk to apply |
-| `[chunking]` | `overlap_chars` | `200` | Overlap between split chunks | As above |
+| `[chunking]` | `max_chars` | `2000` | Maximum characters per chunk | Re-run the chunk stage; changed documents are re-chunked and their embeddings dropped |
+| `[chunking]` | `overlap_chars` | `200` | Overlap between windows of a split unit; must be less than `max_chars` | As above |
 | `[ocr]` | `confidence_threshold` | `0.6` | mean OCR confidence below which the Tesseract fallback is attempted and the page is flagged for review | re-run the OCR stage to re-evaluate flags (served from cache) |
 | `[ocr]` | `min_text_chars` | `20` | Non-whitespace characters needed for a page to count as having a text layer | Affects future page routing |
 | `[ocr]` | `dpi` | `200` | Render resolution for OCR | Part of the OCR cache key; changes invalidate cached results |
@@ -1212,6 +1310,7 @@ These values are defined in code, not configuration, because they affect what th
 | `DEFAULT_MIN_TEXT_CHARS`, `DEFAULT_DPI` | `extract/pdf.py`, `extract/ocr.py` | Fallback values when a caller does not supply one; config values take precedence |
 | `CONTENT_ROUTES` | `constants.py` | Routes whose documents have their content processed (OCR now; chunking and embedding from EPIC-4) |
 | `EXTERNAL_SYSTEMS` | `constants.py` | External system name per `doc_class` routed `external`; checked at startup (Section 7.4) |
+| `CHUNK_METHOD` | `chunking/chunker.py` | Identifies the chunking rules; stored on every chunk and bumped when the rules change (Section 6.4.3) |
 
 #### 10.2.3 Environment Variables
 
@@ -1384,3 +1483,4 @@ gantt
 | v0.14 | 6.3.4, 7.2, 8.1, 8.1a, 8.3, 10.1, 10.2.1, 10.5 | Reflect move of OCR into PdfExtractor and incorporation of confidence threshold into OcrPage |
 | v0.15 | 8.15, 10.1, 10.2.2 | Implement batch OCR pipeline and CLI |
 | v0.16 | 7.4, 8.2, 10.1, 10.2.2, 13 | External records for `external`-routed documents (STORY-2.8); `EXTERNAL_SYSTEMS` code-level setting |
+| v0.17 | 6.4, 8.2, 8.4, 8.15, 10.1, 10.2 | Canonical text, structure map, chunker, chunk persistence, and chunk stage (STORY-4.1 to 4.4, 4.10) |

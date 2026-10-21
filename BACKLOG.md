@@ -393,8 +393,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Output is a structure map used by the chunker
 
 *Acceptance criteria:*
-- [ ] Fixture with numbered paragraphs yields correct paragraph numbers
-- [ ] Fixture with headings yields heading hierarchy
+- [x] Fixture with numbered paragraphs yields correct paragraph numbers
+- [x] Fixture with headings yields heading hierarchy
 
 **STORY-4.2: Structure-aware chunker**
 
@@ -402,9 +402,9 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Deterministic: same input produces same chunks
 
 *Acceptance criteria:*
-- [ ] Re-running on the same input produces byte-identical chunk output
-- [ ] No chunk exceeds configured maximum size except where a single sentence does
-- [ ] Chunks retain page start and end
+- [x] Re-running on the same input produces byte-identical chunk output
+- [x] No chunk exceeds configured maximum size except where a single sentence does
+- [x] Chunks retain page start and end
 
 **STORY-4.3: Chunk persistence and offsets**
 
@@ -412,8 +412,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Offsets allow highlighting in the source
 
 *Acceptance criteria:*
-- [ ] Stored text at character offsets matches chunk text
-- [ ] Ordinal is contiguous per document
+- [x] Stored text at character offsets matches chunk text
+- [x] Ordinal is contiguous per document
 
 **STORY-4.4: FTS5 indexing**
 
@@ -421,8 +421,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Index updated on insert and on chunk deletion
 
 *Acceptance criteria:*
-- [ ] Exact-phrase query returns expected chunk
-- [ ] Name with punctuation is searchable
+- [x] Exact-phrase query returns expected chunk
+- [x] Name with punctuation is searchable
 
 **STORY-4.5: Embedding generation via Ollama**
 
@@ -477,8 +477,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - `external_record` created in their place
 
 *Acceptance criteria:*
-- [ ] A bank statement fixture produces no chunks and no embeddings
-- [ ] Route enforcement is covered by an automated test
+- [x] A bank statement fixture produces no chunks and no embeddings
+- [x] Route enforcement is covered by an automated test
 
 ---
 

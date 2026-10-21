@@ -208,6 +208,23 @@ makes no change.
   still applies: if a later copy of the file is more restrictive, the route
   is raised, but the class is not changed.
 
+## Processing Stages
+
+Each stage is a separate command, run from the project root, and each run is
+recorded in `processing_run` with a log file in `logs/`.
+
+| Order | Command | Purpose |
+|-------|---------|---------|
+| 1 | `uv run python -m document_store.ingest [path]` | Register, classify, and route files under `originals/` |
+| 2 | `uv run python -m document_store.extract.ocr_cli` | OCR image-only pages and flag low-confidence ones for review |
+| 3 | `uv run python -m document_store.chunking` | Build searchable chunks from every document on a content route |
+
+Chunking uses OCR results from `cache/`, and OCRs any page not yet cached,
+so stage 2 is optional but avoids repeating OCR later. Documents routed
+`external` or `index_only` are never chunked. Re-running the chunk stage
+only rewrites documents whose chunks would change, and drops any embeddings
+for those documents; settings are under `[chunking]` in `config.toml`.
+
 ## Verifying the Setup
 
 Run these inside the devcontainer terminal:
