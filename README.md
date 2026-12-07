@@ -218,12 +218,20 @@ recorded in `processing_run` with a log file in `logs/`.
 | 1 | `uv run python -m document_store.ingest [path]` | Register, classify, and route files under `originals/` |
 | 2 | `uv run python -m document_store.extract.ocr_cli` | OCR image-only pages and flag low-confidence ones for review |
 | 3 | `uv run python -m document_store.chunking` | Build searchable chunks from every document on a content route |
+| 4 | `uv run python -m document_store.embedding [--limit N]` | Embed chunks that lack a vector for the configured model, through the LLM Gateway |
 
 Chunking uses OCR results from `cache/`, and OCRs any page not yet cached,
 so stage 2 is optional but avoids repeating OCR later. Documents routed
 `external` or `index_only` are never chunked. Re-running the chunk stage
 only rewrites documents whose chunks would change, and drops any embeddings
 for those documents; settings are under `[chunking]` in `config.toml`.
+
+Embedding sends chunk text only to the LLM Gateway, in batches of
+`gateway.embed_batch_size`, using `models.embedding` and
+`models.embedding_dimensions`. Each batch is saved as it completes, so if
+the gateway becomes unavailable the stage exits with status 1 and a re-run
+continues where it stopped. Re-running after re-chunking embeds only the new
+chunks.
 
 ## Verifying the Setup
 

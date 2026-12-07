@@ -161,6 +161,14 @@ flowchart LR
 
 **GW-4: Verify logs contain no prompt text**
 
+**GW-5: Report model version on /embed**
+
+- Return the model's digest (or tag) with each embedding response, so the embed stage can record the exact model version in `processing_run` (Architecture, Section 8.5)
+
+*Acceptance criteria:*
+- [ ] `/embed` response includes the model version
+- [ ] case-dms embed stage records it in the run parameters
+
 ---
 
 ## 4. Phase 1: Ingestion, Routing, and Extraction
@@ -386,6 +394,7 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 | STORY-4.8 | Search filters | P1 | M | STORY-4.7 |
 | STORY-4.9 | Search interface (minimal) | P1 | M | STORY-4.7, STORY-12.1 |
 | STORY-4.10 | Excluded-route enforcement in chunking | P0 | S | STORY-2.4, STORY-4.2 |
+| STORY-4.11 | Remove derived data on reclassification off a content route | P1 | S | STORY-2.4, STORY-4.4, STORY-4.5 |
 
 **STORY-4.1: Structure detection**
 
@@ -431,9 +440,9 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Skips chunks already embedded for the active model
 
 *Acceptance criteria:*
-- [ ] All chunks in a fixture document receive an embedding
-- [ ] Re-running creates no duplicate embeddings
-- [ ] `processing_run` records model, count, and duration
+- [x] All chunks in a fixture document receive an embedding
+- [x] Re-running creates no duplicate embeddings
+- [x] `processing_run` records model, count, and duration
 
 **STORY-4.6: Embedding model comparison**
 
@@ -479,6 +488,15 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 *Acceptance criteria:*
 - [x] A bank statement fixture produces no chunks and no embeddings
 - [x] Route enforcement is covered by an automated test
+
+**STORY-4.11: Remove derived data on reclassification off a content route**
+
+- Reclassifying a chunked document onto the `external` or `index_only` route currently leaves its chunks, FTS entries, and vectors in place. The embed stage skips them, but they remain searchable by keyword
+- Reclassification deletes the document's chunks and removes their vectors from every embedding table, in the same transaction as the route change
+
+*Acceptance criteria:*
+- [ ] A chunked document reclassified to `financial_statement` has no chunks, FTS matches, or vectors afterwards
+- [ ] Reclassification between content routes leaves chunks and vectors unchanged
 
 ---
 

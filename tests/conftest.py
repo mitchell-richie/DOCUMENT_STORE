@@ -6,7 +6,7 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
 import pytest
@@ -229,3 +229,39 @@ def _client(gateway: Any, **overrides: Any) -> tuple[GatewayClient, list[float]]
 
 def _embed_reply(vectors: list[list[float]]) -> tuple[int, dict[str, Any]]:
     return 200, {"embeddings": vectors, "model": "bge-m3", "dimensions": len(vectors[0])}
+
+class FakeEmbedder:
+    """Stands in for GatewayClient.embed. Records each batch of texts.
+
+    `fail_on` maps a 1-based call number to an exception to raise on that
+    call; `before_reply` runs on each call before vectors are returned.
+    """
+
+    def __init__(
+        self,
+        dimensions: int = 4,
+        fail_on: dict[int, Exception] | None = None,
+        before_reply: Any = None,
+    ) -> None:
+        self.dimensions = dimensions
+        self.fail_on = fail_on or {}
+        self.before_reply = before_reply
+        self.calls: list[list[str]] = []
+
+    def embed(self, texts: Any, model: str) -> Any:
+        from document_store.gateway import EmbedResult
+
+        self.calls.append(list(texts))
+        error = self.fail_on.get(len(self.calls))
+        if error is not None:
+            raise error
+        if self.before_reply is not None:
+            self.before_reply(len(self.calls))
+        vectors = [[float(i + 1)] * self.dimensions for i in range(len(texts))]
+        return EmbedResult(embeddings=vectors, model=model, dimensions=self.dimensions)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass

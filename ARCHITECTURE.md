@@ -811,7 +811,7 @@ flowchart TD
 - Classification requires the file to be located beneath the configured originals root; a path outside it cannot be classified and is rejected before registration proceeds.
 - Per-file failures (I/O errors, database errors) are caught and logged individually; a single failing file does not stop the rest of the run.
 - A document whose route is `external` receives an `external_record` (Section 7.4) and nothing else: no OCR, chunking, embedding, or extraction is performed on it. `index_only` documents are likewise registered only.
-- Chunking runs as a separate stage after ingestion (Section 6.4.4); embedding and extraction are not yet wired in.
+- Chunking runs as a separate stage after ingestion (Section 6.4.4), and embedding as a separate stage after chunking (Section 8.5); extraction is not yet wired in.
 
 ### 8.2.1 Ingestion CLI
 
@@ -885,17 +885,27 @@ flowchart TD
 sequenceDiagram
     participant P as Pipeline
     participant DB as SQLite
+    participant G as LLM Gateway
     participant O as Ollama
-    P->>DB: Select chunks lacking an embedding for the active model_id
-    loop Batches of N chunks
-        P->>O: POST /api/embed (model, texts)
-        O-->>P: Vectors
-        P->>DB: Insert into chunk_embedding (sqlite-vec)
+    P->>DB: Select chunks on a content route lacking a vector in the active model's table
+    loop Batches of gateway.embed_batch_size chunks
+        P->>G: POST /embed (model, texts)
+        G->>O: POST /api/embed
+        O-->>G: Vectors
+        G-->>P: Vectors and dimensions
+        P->>DB: Insert into chunk_embedding_<model>_<dimensions> (one transaction per batch)
     end
-    P->>DB: Record processing_run (model, count, duration)
+    P->>DB: Finish processing_run (model, count, duration, stop reason)
 ```
 
 Each embedding stores its model identifier. Changing models creates a second embedding set rather than overwriting the first. Search uses one active model at a time.
+
+The embed stage (`python -m document_store.embedding`, module `embedding/pipeline.py`) implements this as follows:
+
+- **Selection.** A chunk is pending if its document is on a content route (`local_only` or `standard`) and it has no row in the vector table for the configured model and dimension. The route is checked again here because reclassification does not remove existing chunks. Re-running embeds only new chunks; `--limit N` caps a run at the first N pending chunks.
+- **Resumability.** Each batch is committed in its own transaction, so an interrupted run keeps the batches already stored and the next run continues from there. A chunk deleted by re-chunking while its batch is at the gateway is skipped, so no vector is left without a chunk.
+- **Failures.** Any gateway failure stops the run, since embedding failures are not chunk-specific: `401` and `400`/`422` (and a returned dimension that differs from `models.embedding_dimensions`) are configuration errors; `502`/`503`/`504` after the client's retries mean the run is incomplete and can be re-run.
+- **Run record.** Every run, including one that stops or crashes, is finished in `processing_run` with stage `embed`, `model_id` set to the configured model, and a summary of chunks pending, chunks embedded, batches, duration, and the stop reason if any. The model's version (digest) is not yet recorded, because the gateway does not report it (GW-5).
 
 ### 8.6 Entity and Event Extraction (Tiered)
 
