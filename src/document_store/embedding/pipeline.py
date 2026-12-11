@@ -5,9 +5,9 @@ vector yet in the active model's table, through the LLM Gateway. Each batch
 is committed on its own, so an interrupted run keeps its progress and the
 next run resumes from the first chunk still lacking a vector.
 
-The route is checked here as well as at chunking: a document reclassified
-onto a non-content route after it was chunked keeps its chunks, and those
-must not be embedded.
+The route is checked here as well as at chunking, as a safeguard: a document
+that leaves a content route has its chunks deleted in the same transaction
+(STORY-4.11), so none should be found.
 
 Privacy: chunk text is sent only to the gateway and never logged.
 """

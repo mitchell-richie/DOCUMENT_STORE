@@ -646,6 +646,7 @@ Processing routes are ranked by restrictiveness, most restrictive first:
 - **Duplicate content.** Where identical content is registered at several locations, the document takes the most restrictive route across them.
 - **Automatic changes never downgrade.** Ingestion may only move a document to a more restrictive route.
 - **Manual downgrades require acknowledgment.** A manual change to a less restrictive route requires explicit acknowledgment of the risk and is recorded in `document_route_change`.
+- **Leaving a content route removes derived content.** When a document moves from `standard` or `local_only` to `external` or `index_only` (by reclassification, manual route change, or an automatic upgrade at ingestion), its chunks are deleted in the same transaction as the route change. FTS5 entries follow by trigger, rows citing the chunks (entity mentions, event evidence) by foreign-key cascade, and vectors are removed from every embedding table explicitly. The original file and OCR cache are kept. Returning to a content route restores nothing; the next chunk and embed runs rebuild the data.
 - **Schema consistency.** The `CHECK` constraints on `document.processing_route` and `document_route_change` must list the same routes as the code. Tests in `tests/test_route_consistency.py` enforce this.
 
 ### 7.3.2 Document Classes
@@ -902,7 +903,7 @@ Each embedding stores its model identifier. Changing models creates a second emb
 
 The embed stage (`python -m document_store.embedding`, module `embedding/pipeline.py`) implements this as follows:
 
-- **Selection.** A chunk is pending if its document is on a content route (`local_only` or `standard`) and it has no row in the vector table for the configured model and dimension. The route is checked again here because reclassification does not remove existing chunks. Re-running embeds only new chunks; `--limit N` caps a run at the first N pending chunks.
+- **Selection.** A chunk is pending if its document is on a content route (`local_only` or `standard`) and it has no row in the vector table for the configured model and dimension. The route is checked again here as a safeguard, although a document leaving a content route has its chunks deleted (Section 7.3.1). Re-running embeds only new chunks; `--limit N` caps a run at the first N pending chunks.
 - **Resumability.** Each batch is committed in its own transaction, so an interrupted run keeps the batches already stored and the next run continues from there. A chunk deleted by re-chunking while its batch is at the gateway is skipped, so no vector is left without a chunk.
 - **Failures.** Any gateway failure stops the run, since embedding failures are not chunk-specific: `401` and `400`/`422` (and a returned dimension that differs from `models.embedding_dimensions`) are configuration errors; `502`/`503`/`504` after the client's retries mean the run is incomplete and can be re-run.
 - **Run record.** Every run, including one that stops or crashes, is finished in `processing_run` with stage `embed`, `model_id` set to the configured model, and a summary of chunks pending, chunks embedded, batches, duration, and the stop reason if any. The model's version (digest) is not yet recorded, because the gateway does not report it (GW-5).
@@ -1035,7 +1036,7 @@ The search service (`search/service.py`, command `python -m document_store.searc
 - **Keyword query.** Each word and each double-quoted phrase in the input becomes an FTS5 string, so punctuation and FTS5 operators are matched as text and never raise a syntax error. Terms are joined with `OR`: BM25 ranks chunks matching more terms higher, and a natural-language question still finds chunks lacking some of its words.
 - **Vector query.** The query is embedded through the gateway with `models.embedding` and searched in that model's vector table (exact KNN, L2 distance). A missing table or a returned dimension that differs from `models.embedding_dimensions` is an error, not an empty result.
 - **Fusion.** Each retriever contributes its top `candidates` chunks (default 50). A chunk's score is the sum of `1 / (60 + rank)` over the lists it appears in; ties go to the lower chunk ID, so results are deterministic. The best `limit` (default 10) are returned with their keyword and vector ranks.
-- **Routes.** Only chunks of documents on a content route are returned, in every mode. Until STORY-4.11, a document reclassified onto `external` or `index_only` keeps its chunks and vectors, and this check keeps them out of results.
+- **Routes.** Only chunks of documents on a content route are returned, in every mode. A document leaving a content route has its chunks deleted (Section 7.3.1), so this check is a safeguard.
 - **Filters.** Filters and the route check form one SQL condition on chunk and document, applied before ranking: the keyword query adds it to the FTS5 match, and the vector query restricts the sqlite-vec KNN search with `chunk_id IN (...)`. A filtered search therefore ranks only chunks that pass, and still returns `limit` results when that many pass. All given filters must pass:
 
   | Filter | Keeps | Notes |

@@ -15,8 +15,8 @@ Filters (STORY-4.8) restrict the chunks both retrievers rank, in SQL,
 before ranking: a filtered search ranks only the chunks that pass, so it
 returns as many results as an unfiltered one when enough chunks pass. Only
 chunks of documents on a content route are ever candidates. A document
-reclassified off a content route keeps its chunks until STORY-4.11, and they
-must not surface in results.
+leaving a content route has its chunks deleted (STORY-4.11), so this is a
+safeguard.
 
 Privacy: query text and chunk text are never logged.
 """

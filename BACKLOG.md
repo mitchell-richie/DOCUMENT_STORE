@@ -497,10 +497,11 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 
 - Reclassifying a chunked document onto the `external` or `index_only` route currently leaves its chunks, FTS entries, and vectors in place. The embed stage skips them, but they remain searchable by keyword
 - Reclassification deletes the document's chunks and removes their vectors from every embedding table, in the same transaction as the route change
+- The same applies to a manual route change and to an automatic upgrade at ingestion (a more restrictive copy of the file)
 
 *Acceptance criteria:*
-- [ ] A chunked document reclassified to `financial_statement` has no chunks, FTS matches, or vectors afterwards
-- [ ] Reclassification between content routes leaves chunks and vectors unchanged
+- [x] A chunked document reclassified to `financial_statement` has no chunks, FTS matches, or vectors afterwards
+- [x] Reclassification between content routes leaves chunks and vectors unchanged
 
 **STORY-4.12: Populate document dates**
 

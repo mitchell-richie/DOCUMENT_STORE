@@ -51,6 +51,25 @@ def load_chunks(conn: sqlite3.Connection, document_id: int) -> list[StoredChunk]
     return [StoredChunk(**dict(row)) for row in rows]
 
 
+def delete_document_chunks(conn: sqlite3.Connection, document_id: int) -> int:
+    """Delete a document's chunks and their vectors. Caller owns the transaction.
+
+    FTS5 entries go with the chunks by trigger, and rows that cite a chunk
+    (entity mentions, event evidence) by foreign-key cascade. Vector tables
+    carry no foreign key, so vectors are removed from every table here.
+    Returns the number of chunks deleted.
+    """
+    ids = [
+        row["id"]
+        for row in conn.execute("SELECT id FROM chunk WHERE document_id = ?", (document_id,))
+    ]
+    if ids:
+        for table in list_vector_tables(conn):
+            delete_embeddings(conn, table, ids)
+        conn.execute("DELETE FROM chunk WHERE document_id = ?", (document_id,))
+    return len(ids)
+
+
 def _same(stored: Sequence[StoredChunk], chunks: Sequence[Chunk], method: str) -> bool:
     if len(stored) != len(chunks):
         return False
@@ -76,11 +95,7 @@ def replace_chunks(
         if _same(stored, chunks, method):
             return ChunkUpdate(document_id=document_id, stored=len(stored), replaced=False)
 
-        if stored:
-            old_ids = [old.id for old in stored]
-            for table in list_vector_tables(conn):
-                delete_embeddings(conn, table, old_ids)
-            conn.execute("DELETE FROM chunk WHERE document_id = ?", (document_id,))
+        delete_document_chunks(conn, document_id)
 
         conn.executemany(
             "INSERT INTO chunk (document_id, ordinal, page_start, page_end, text, "
