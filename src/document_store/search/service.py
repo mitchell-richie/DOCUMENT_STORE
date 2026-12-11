@@ -11,7 +11,10 @@ the sum over the lists it appears in of 1 / (RRF_K + rank). Keyword-only and
 vector-only modes return one list, scored the same way, so scores are
 comparable across modes.
 
-Only chunks of documents on a content route are returned. A document
+Filters (STORY-4.8) restrict the chunks both retrievers rank, in SQL,
+before ranking: a filtered search ranks only the chunks that pass, so it
+returns as many results as an unfiltered one when enough chunks pass. Only
+chunks of documents on a content route are ever candidates. A document
 reclassified off a content route keeps its chunks until STORY-4.11, and they
 must not surface in results.
 
@@ -25,9 +28,10 @@ import re
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import Protocol
 
-from document_store.constants import CONTENT_ROUTES
+from document_store.constants import CONTENT_ROUTES, DOC_CLASSES
 from document_store.db.vector import nearest, vector_table_name
 from document_store.gateway import EmbedResult
 
@@ -67,6 +71,54 @@ class QueryEmbedder(Protocol):
 class VectorSettings:
     model: str
     dimensions: int
+
+
+def _is_iso_date(value: str) -> bool:
+    """True for a valid YYYY-MM-DD date (fromisoformat alone also accepts 20240501)."""
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return len(value) == 10
+
+
+@dataclass(frozen=True)
+class SearchFilters:
+    """Restrictions on which chunks are searched. All given filters apply together.
+
+    date_from, date_to: inclusive bounds on the document date, as ISO dates
+        (YYYY-MM-DD). Documents with no date are excluded when either bound
+        is set, unless include_undated is true.
+    doc_classes: keep documents of any of these classes.
+    entity_ids: keep documents that mention every one of these entities in
+        some chunk, counting proposed, confirmed, and edited mentions but not
+        rejected ones. Every chunk of such a document is kept.
+    min_ocr_confidence: keep chunks whose OCR confidence is at least this.
+        Chunks with no OCR text (confidence null) always pass.
+    """
+
+    date_from: str | None = None
+    date_to: str | None = None
+    include_undated: bool = False
+    doc_classes: frozenset[str] = frozenset()
+    entity_ids: frozenset[int] = frozenset()
+    min_ocr_confidence: float | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("date_from", "date_to"):
+            value = getattr(self, name)
+            if value is not None and not _is_iso_date(value):
+                raise ValueError(f"{name} must be a date as YYYY-MM-DD: {value!r}")
+        if self.date_from and self.date_to and self.date_from > self.date_to:
+            raise ValueError("date_from is after date_to")
+        unknown = set(self.doc_classes) - DOC_CLASSES
+        if unknown:
+            raise ValueError(f"unknown doc_class: {', '.join(sorted(unknown))}")
+        if self.min_ocr_confidence is not None and not 0 <= self.min_ocr_confidence <= 1:
+            raise ValueError("min_ocr_confidence must be between 0 and 1")
+
+
+NO_FILTERS = SearchFilters()
 
 
 @dataclass(frozen=True)
@@ -120,22 +172,63 @@ def _placeholders(count: int) -> str:
     return ", ".join("?" for _ in range(count))
 
 
-def _content_routes() -> list[str]:
-    return sorted(CONTENT_ROUTES)
+def filter_clause(filters: SearchFilters) -> tuple[str, list[object]]:
+    """SQL condition on `c` (chunk) and `d` (document) for the filters, and its parameters.
+
+    Always includes the content-route restriction.
+    """
+    routes = sorted(CONTENT_ROUTES)
+    conditions = [f"d.processing_route IN ({_placeholders(len(routes))})"]
+    params: list[object] = [*routes]
+
+    if filters.date_from is not None or filters.date_to is not None:
+        # Compare the date part only, so a stored timestamp on date_to's day is in range.
+        in_range = ["d.doc_date IS NOT NULL"]
+        if filters.date_from is not None:
+            in_range.append("substr(d.doc_date, 1, 10) >= ?")
+            params.append(filters.date_from)
+        if filters.date_to is not None:
+            in_range.append("substr(d.doc_date, 1, 10) <= ?")
+            params.append(filters.date_to)
+        condition = " AND ".join(in_range)
+        if filters.include_undated:
+            condition = f"d.doc_date IS NULL OR ({condition})"
+        conditions.append(f"({condition})")
+
+    if filters.doc_classes:
+        classes = sorted(filters.doc_classes)
+        conditions.append(f"d.doc_class IN ({_placeholders(len(classes))})")
+        params.extend(classes)
+
+    for entity_id in sorted(filters.entity_ids):
+        conditions.append(
+            "d.id IN (SELECT mc.document_id FROM entity_mention m "
+            "JOIN chunk mc ON mc.id = m.chunk_id "
+            "WHERE m.entity_id = ? AND m.status != 'rejected')"
+        )
+        params.append(entity_id)
+
+    if filters.min_ocr_confidence is not None:
+        conditions.append("(c.ocr_confidence IS NULL OR c.ocr_confidence >= ?)")
+        params.append(filters.min_ocr_confidence)
+
+    return " AND ".join(conditions), params
 
 
-def keyword_ranking(conn: sqlite3.Connection, query: str, limit: int) -> list[int]:
-    """Chunk IDs matching the query, best BM25 first, at most `limit`."""
+def keyword_ranking(
+    conn: sqlite3.Connection, query: str, limit: int, filters: SearchFilters = NO_FILTERS
+) -> list[int]:
+    """Chunk IDs that pass the filters and match the query, best BM25 first, at most `limit`."""
     match = fts_query(query)
     if match is None:
         return []
-    routes = _content_routes()
+    condition, params = filter_clause(filters)
     rows = conn.execute(
         "SELECT f.rowid AS chunk_id FROM chunk_fts f "
         "JOIN chunk c ON c.id = f.rowid JOIN document d ON d.id = c.document_id "
-        f"WHERE chunk_fts MATCH ? AND d.processing_route IN ({_placeholders(len(routes))}) "
+        f"WHERE chunk_fts MATCH ? AND {condition} "
         "ORDER BY f.rank, f.rowid LIMIT ?",
-        [match, *routes, limit],
+        [match, *params, limit],
     ).fetchall()
     return [row["chunk_id"] for row in rows]
 
@@ -153,13 +246,12 @@ def vector_ranking(
     settings: VectorSettings,
     query: str,
     limit: int,
+    filters: SearchFilters = NO_FILTERS,
 ) -> list[int]:
-    """Chunk IDs nearest the query embedding, closest first, at most `limit`.
+    """Chunk IDs that pass the filters, nearest the query embedding first, at most `limit`.
 
-    Nearest neighbours are found before the route check, so chunks of
-    documents off a content route take places in the top `limit` and are
-    then dropped; fewer than `limit` IDs can come back. Filtering ahead of
-    the neighbour search is STORY-4.8.
+    The filters restrict the neighbour search itself, so `limit` IDs come
+    back whenever that many filtered chunks have vectors.
 
     Raises:
         SearchError: if the model has no vector table yet, or the gateway
@@ -179,21 +271,14 @@ def vector_ranking(
             f"model {settings.model} returned {result.dimensions} dimensions; "
             f"models.embedding_dimensions is {settings.dimensions}"
         )
-    neighbours = [chunk_id for chunk_id, _ in nearest(conn, table, result.embeddings[0], limit)]
-    if not neighbours:
-        return []
-
-    routes = _content_routes()
-    allowed = {
-        row["id"]
-        for row in conn.execute(
-            "SELECT c.id FROM chunk c JOIN document d ON d.id = c.document_id "
-            f"WHERE c.id IN ({_placeholders(len(neighbours))}) "
-            f"AND d.processing_route IN ({_placeholders(len(routes))})",
-            [*neighbours, *routes],
-        )
-    }
-    return [chunk_id for chunk_id in neighbours if chunk_id in allowed]
+    condition, params = filter_clause(filters)
+    within = (
+        f"SELECT c.id FROM chunk c JOIN document d ON d.id = c.document_id WHERE {condition}",
+        params,
+    )
+    return [
+        chunk_id for chunk_id, _ in nearest(conn, table, result.embeddings[0], limit, within)
+    ]
 
 
 @dataclass(frozen=True)
@@ -319,8 +404,9 @@ def search(
     candidates: int = 50,
     embedder: QueryEmbedder | None = None,
     vector: VectorSettings | None = None,
+    filters: SearchFilters = NO_FILTERS,
 ) -> list[SearchResult]:
-    """Search chunks, best first.
+    """Search chunks that pass the filters, best first.
 
     Each retriever contributes its top `candidates` chunks; the best `limit`
     after fusion are returned. Keyword mode needs no embedder.
@@ -339,11 +425,11 @@ def search(
         raise ValueError(f"{mode} mode needs an embedder and vector settings")
 
     depth = max(candidates, limit)
-    keyword = keyword_ranking(conn, query, depth) if mode != MODE_VECTOR else []
+    keyword = keyword_ranking(conn, query, depth, filters) if mode != MODE_VECTOR else []
     nearest_ids: list[int] = []
     if uses_vector:
         assert embedder is not None and vector is not None
-        nearest_ids = vector_ranking(conn, embedder, vector, query, depth)
+        nearest_ids = vector_ranking(conn, embedder, vector, query, depth, filters)
     fused = reciprocal_rank_fusion(keyword, nearest_ids)[:limit]
     log.debug(
         "search mode=%s keyword=%d vector=%d returned=%d",

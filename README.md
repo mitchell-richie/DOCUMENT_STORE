@@ -254,6 +254,19 @@ snippet with matched words marked `«like this»`. Documents routed `external`
 or `index_only` never appear. Search writes nothing to the database or logs;
 if the gateway is unavailable, use `--mode keyword`.
 
+Filters narrow the search before ranking; all given filters must pass:
+
+| Flag | Keeps |
+|------|-------|
+| `--from YYYY-MM-DD`, `--to YYYY-MM-DD` | Documents dated in the range (inclusive). Undated documents are left out unless `--include-undated` is given; no document has a date yet |
+| `--class DOC_CLASS` (repeatable) | Documents of any of the given classes |
+| `--entity ENTITY_ID` (repeatable) | Documents that mention every given entity, ignoring rejected mentions |
+| `--min-ocr-confidence 0-1` | Chunks with at least this OCR confidence; chunks with no OCR text always pass |
+
+```bash
+uv run python -m document_store.search "deposit" --class correspondence --from 2024-01-01 --include-undated
+```
+
 ## Verifying the Setup
 
 Run these inside the devcontainer terminal:

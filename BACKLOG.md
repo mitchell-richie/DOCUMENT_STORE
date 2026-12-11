@@ -395,6 +395,7 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 | STORY-4.9 | Search interface (minimal) | P1 | M | STORY-4.7, STORY-12.1 |
 | STORY-4.10 | Excluded-route enforcement in chunking | P0 | S | STORY-2.4, STORY-4.2 |
 | STORY-4.11 | Remove derived data on reclassification off a content route | P1 | S | STORY-2.4, STORY-4.4, STORY-4.5 |
+| STORY-4.12 | Populate document dates | P1 | M | STORY-4.8 |
 
 **STORY-4.1: Structure detection**
 
@@ -471,8 +472,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Filters applied in SQL before ranking
 
 *Acceptance criteria:*
-- [ ] Each filter narrows results as expected in a test
-- [ ] Filters combine correctly
+- [x] Each filter narrows results as expected in a test
+- [x] Filters combine correctly
 
 **STORY-4.9: Search interface (minimal)**
 
@@ -500,6 +501,17 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 *Acceptance criteria:*
 - [ ] A chunked document reclassified to `financial_statement` has no chunks, FTS matches, or vectors afterwards
 - [ ] Reclassification between content routes leaves chunks and vectors unchanged
+
+**STORY-4.12: Populate document dates**
+
+- Nothing sets `document.doc_date`, so the search date filter (STORY-4.8) excludes every document unless undated ones are included
+- Set `doc_date` for each document from its most reliable source: `sent_at` for email messages (EPIC-5); for other documents, a method to be decided (e.g. a date in the text near the start, or the filename)
+- Record where each date came from, so a derived date can be told from a confirmed one
+
+*Acceptance criteria:*
+- [ ] Email documents have `doc_date` equal to the date part of `sent_at`
+- [ ] Each document date records its source
+- [ ] A date-filtered search over fixture documents returns dated documents without `--include-undated`
 
 ---
 

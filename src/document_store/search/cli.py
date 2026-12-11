@@ -21,6 +21,7 @@ from document_store.search.service import (
     MODE_KEYWORD,
     MODES,
     SearchError,
+    SearchFilters,
     SearchResult,
     Snippet,
     VectorSettings,
@@ -117,7 +118,57 @@ def main(argv: list[str] | None = None) -> int:
         help="chunks taken from each of keyword and vector search before merging (default: 50)",
     )
     parser.add_argument("--json", action="store_true", help="print results as JSON")
+    filters = parser.add_argument_group(
+        "filters", "applied before ranking; all given filters must pass"
+    )
+    filters.add_argument(
+        "--from", dest="date_from", metavar="YYYY-MM-DD", help="documents dated on or after"
+    )
+    filters.add_argument(
+        "--to", dest="date_to", metavar="YYYY-MM-DD", help="documents dated on or before"
+    )
+    filters.add_argument(
+        "--include-undated",
+        action="store_true",
+        help="with --from or --to, also keep documents that have no date",
+    )
+    filters.add_argument(
+        "--class",
+        dest="doc_classes",
+        action="append",
+        default=[],
+        metavar="DOC_CLASS",
+        help="documents of this class; repeat to allow several",
+    )
+    filters.add_argument(
+        "--entity",
+        dest="entity_ids",
+        action="append",
+        type=_positive_int,
+        default=[],
+        metavar="ENTITY_ID",
+        help="documents mentioning this entity (not rejected); repeat to require several",
+    )
+    filters.add_argument(
+        "--min-ocr-confidence",
+        type=float,
+        metavar="0-1",
+        help="chunks with at least this OCR confidence; chunks without OCR text always pass",
+    )
     args = parser.parse_args(argv)
+    if args.include_undated and args.date_from is None and args.date_to is None:
+        parser.error("--include-undated needs --from or --to")
+    try:
+        search_filters = SearchFilters(
+            date_from=args.date_from,
+            date_to=args.date_to,
+            include_undated=args.include_undated,
+            doc_classes=frozenset(args.doc_classes),
+            entity_ids=frozenset(args.entity_ids),
+            min_ocr_confidence=args.min_ocr_confidence,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
 
     configure_console()
 
@@ -144,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
                 candidates=args.candidates,
                 embedder=None if args.mode == MODE_KEYWORD else client,
                 vector=None if args.mode == MODE_KEYWORD else vector,
+                filters=search_filters,
             )
     except (SearchError, GatewayError) as exc:
         print(f"search failed: {exc}", file=sys.stderr)

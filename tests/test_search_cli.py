@@ -97,3 +97,41 @@ def test_query_text_is_not_logged(
     cli.main(["--config", str(config_file), "withheld"])
 
     assert "withheld" not in caplog.text
+
+
+def test_filter_flags_reach_the_search(
+    config_file: Path, database: Path, monkeypatch, capsys
+) -> None:
+    _use(monkeypatch, FakeEmbedder(DIMENSIONS))
+    base = ["--config", str(config_file), "--mode", "keyword", "--json", "deposit"]
+
+    assert cli.main(base + ["--class", "other"]) == cli.EXIT_OK
+    assert len(json.loads(capsys.readouterr().out)) == 1
+
+    assert cli.main(base + ["--class", "receipt", "--class", "court_filing"]) == cli.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == []
+
+    # The test document has no date.
+    assert cli.main(base + ["--from", "2024-01-01"]) == cli.EXIT_OK
+    assert json.loads(capsys.readouterr().out) == []
+    assert cli.main(base + ["--from", "2024-01-01", "--include-undated"]) == cli.EXIT_OK
+    assert len(json.loads(capsys.readouterr().out)) == 1
+
+
+@pytest.mark.parametrize(
+    "flags, message",
+    [
+        (["--include-undated"], "needs --from or --to"),
+        (["--from", "1 May 2024"], "YYYY-MM-DD"),
+        (["--class", "letter"], "unknown doc_class"),
+        (["--min-ocr-confidence", "2"], "between 0 and 1"),
+        (["--entity", "0"], "positive integer"),
+    ],
+)
+def test_invalid_filter_flags_are_usage_errors(
+    config_file: Path, database: Path, capsys, flags: list[str], message: str
+) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--config", str(config_file), "deposit", *flags])
+    assert exit_info.value.code == 2
+    assert message in capsys.readouterr().err
