@@ -1029,6 +1029,17 @@ flowchart TD
     M --> R[Ranked chunks with document,<br/>page, and highlighted snippet]
 ```
 
+The search service (`search/service.py`, command `python -m document_store.search`) implements this as follows. Filters are STORY-4.8 and not yet implemented.
+
+- **Modes.** `hybrid` fuses both lists; `keyword` and `vector` return one list each, for testing and for use when the gateway is down. Keyword mode makes no gateway call.
+- **Keyword query.** Each word and each double-quoted phrase in the input becomes an FTS5 string, so punctuation and FTS5 operators are matched as text and never raise a syntax error. Terms are joined with `OR`: BM25 ranks chunks matching more terms higher, and a natural-language question still finds chunks lacking some of its words.
+- **Vector query.** The query is embedded through the gateway with `models.embedding` and searched in that model's vector table (exact KNN, L2 distance). A missing table or a returned dimension that differs from `models.embedding_dimensions` is an error, not an empty result.
+- **Fusion.** Each retriever contributes its top `candidates` chunks (default 50). A chunk's score is the sum of `1 / (60 + rank)` over the lists it appears in; ties go to the lower chunk ID, so results are deterministic. The best `limit` (default 10) are returned with their keyword and vector ranks.
+- **Routes.** Only chunks of documents on a content route are returned, in every mode. Until STORY-4.11, a document reclassified onto `external` or `index_only` keeps its chunks and vectors, and this check keeps them out of results. For vector search the check follows the neighbour search, so excluded chunks can take places in the top `candidates`.
+- **Snippets.** For chunks containing query terms, FTS5 `snippet()` supplies the passage, so highlighted terms are exactly the tokens matched, diacritic folding included. Highlights are returned as offsets into the snippet text, not markup, so a web view can escape the text safely. A chunk found only by vector search shows its opening text.
+- **Results.** Each result carries chunk ID, score and ranks, document ID, title and class, page range, character offsets into the canonical text (Section 6.4.1), and `ocr_confidence`.
+- **Privacy.** Queries and snippets are case content: search writes nothing to the database or log files, and query text is never logged.
+
 ### 8.12 Question Answering (RAG) Flow
 
 ```mermaid

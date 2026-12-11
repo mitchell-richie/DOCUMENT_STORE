@@ -459,8 +459,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Returns chunk, document, page, and highlighted snippet
 
 *Acceptance criteria:*
-- [ ] Query returns merged results with source metadata
-- [ ] Keyword-only and vector-only modes are available for testing
+- [x] Query returns merged results with source metadata
+- [x] Keyword-only and vector-only modes are available for testing
 
 **STORY-4.8: Search filters**
 

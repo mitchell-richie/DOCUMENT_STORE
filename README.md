@@ -233,6 +233,27 @@ the gateway becomes unavailable the stage exits with status 1 and a re-run
 continues where it stopped. Re-running after re-chunking embeds only the new
 chunks.
 
+## Searching
+
+```bash
+uv run python -m document_store.search "deposit O'Brien"
+uv run python -m document_store.search '"signed in March"' --mode keyword
+uv run python -m document_store.search "withheld money" --mode vector --limit 5 --json
+```
+
+| Mode | How results are found | Needs the gateway |
+|------|-----------------------|-------------------|
+| `hybrid` (default) | Keyword and vector results merged by reciprocal rank fusion | Yes |
+| `keyword` | FTS5 BM25 over chunk text | No |
+| `vector` | Nearest chunks to the query embedding, for the configured model | Yes |
+
+Each word in the query is matched on its own; a double-quoted phrase must
+appear as written. Punctuation and search operators are matched as text.
+Each result shows the document, page range, chunk character offsets, and a
+snippet with matched words marked `«like this»`. Documents routed `external`
+or `index_only` never appear. Search writes nothing to the database or logs;
+if the gateway is unavailable, use `--mode keyword`.
+
 ## Verifying the Setup
 
 Run these inside the devcontainer terminal:
