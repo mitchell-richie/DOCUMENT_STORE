@@ -9,11 +9,17 @@ The route is checked here as well as at chunking, as a safeguard: a document
 that leaves a content route has its chunks deleted in the same transaction
 (STORY-4.11), so none should be found.
 
+Models that expect a task prefix get the configured document prefix before
+each chunk's text (STORY-4.6). Vectors made with different prefixes are not
+comparable, so a run whose prefix differs from the one the table's existing
+vectors were made with stops before embedding anything.
+
 Privacy: chunk text is sent only to the gateway and never logged.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import time
@@ -39,10 +45,11 @@ STOPPED_REQUEST = "request_error"
 STOPPED_DIMENSIONS = "dimension_mismatch"
 STOPPED_UNAVAILABLE = "gateway_unavailable"
 STOPPED_GATEWAY = "gateway_error"
+STOPPED_PREFIX = "prefix_mismatch"
 STOPPED_CRASHED = "crashed"
 
 # Stops caused by configuration: every later batch would fail the same way.
-CONFIG_STOPS = frozenset({STOPPED_AUTH, STOPPED_REQUEST, STOPPED_DIMENSIONS})
+CONFIG_STOPS = frozenset({STOPPED_AUTH, STOPPED_REQUEST, STOPPED_DIMENSIONS, STOPPED_PREFIX})
 
 
 class Embedder(Protocol):
@@ -55,6 +62,7 @@ class EmbedSettings:
     dimensions: int
     batch_size: int
     limit: int | None = None
+    document_prefix: str = ""
 
 
 @dataclass
@@ -93,6 +101,26 @@ def pending_chunk_ids(conn: sqlite3.Connection, table: str) -> list[int]:
         routes,
     ).fetchall()
     return [row["id"] for row in rows]
+
+
+def stored_prefix(conn: sqlite3.Connection, table: str) -> str | None:
+    """The document prefix the table's vectors were made with, or None if it has none.
+
+    Taken from the latest embed run for the table that stored vectors. Runs
+    from before prefixes were recorded used none.
+    """
+    if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None:
+        return None
+    rows = conn.execute(
+        "SELECT parameters FROM processing_run WHERE stage = 'embed' ORDER BY id DESC"
+    ).fetchall()
+    for row in rows:
+        parameters = json.loads(row["parameters"] or "{}")
+        if parameters.get("vector_table") != table:
+            continue
+        if (parameters.get("summary") or {}).get("chunks_embedded", 0) > 0:
+            return parameters.get("document_prefix", "")
+    return ""
 
 
 def _chunk_texts(conn: sqlite3.Connection, ids: Sequence[int]) -> list[tuple[int, str]]:
@@ -147,6 +175,16 @@ def embed_chunks(
     try:
         with conn:
             table = ensure_vector_table(conn, settings.model, settings.dimensions)
+        previous = stored_prefix(conn, table)
+        if previous is not None and previous != settings.document_prefix:
+            _stop(
+                summary,
+                STOPPED_PREFIX,
+                f"{table} holds vectors made with document prefix {previous!r}, "
+                f"not the configured {settings.document_prefix!r}; drop the table "
+                "and re-embed, or restore the previous prefix",
+            )
+            return
         ids = pending_chunk_ids(conn, table)
         summary.chunks_pending = len(ids)
         if settings.limit is not None:
@@ -162,7 +200,9 @@ def embed_chunks(
                 continue
             batch_ids = [chunk_id for chunk_id, _ in chunks]
             try:
-                result = client.embed([text for _, text in chunks], settings.model)
+                result = client.embed(
+                    [settings.document_prefix + text for _, text in chunks], settings.model
+                )
             except GatewayAuthError as exc:
                 _stop(summary, STOPPED_AUTH, str(exc))
                 return

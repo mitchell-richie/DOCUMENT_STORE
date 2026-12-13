@@ -54,17 +54,24 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="embed at most this many pending chunks (default: all)",
     )
+    parser.add_argument(
+        "--model",
+        help="embedding model to use instead of models.embedding; needs an "
+        "[embedding_models] entry (for comparing models, STORY-4.6)",
+    )
     args = parser.parse_args(argv)
 
     configure_console()
 
     try:
         settings = load_settings(args.config)
+        model = settings.embedding_model(args.model)
         embed_settings = EmbedSettings(
-            model=settings.models.embedding,
-            dimensions=settings.models.embedding_dimensions,
+            model=model.name,
+            dimensions=model.dimensions,
             batch_size=settings.gateway.embed_batch_size,
             limit=args.limit,
+            document_prefix=model.document_prefix,
         )
         if embed_settings.dimensions < 1:
             raise ConfigError("models.embedding_dimensions must be positive")
@@ -91,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
                     "batch_size": embed_settings.batch_size,
                     "vector_table": table,
                     "limit": embed_settings.limit,
+                    "document_prefix": model.document_prefix,
+                    "query_prefix": model.query_prefix,
                     "log_file": str(log_path),
                 },
             )
@@ -110,6 +119,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"chunks pending:    {summary.chunks_pending}")
     print(f"chunks embedded:   {summary.chunks_embedded}")
     print(f"duration:          {summary.duration_seconds:.1f}s")
+    if summary.chunks_embedded and summary.duration_seconds > 0:
+        rate = summary.chunks_embedded / summary.duration_seconds
+        print(f"throughput:        {rate:.2f} chunks/s")
     print(f"log file:          {log_path}")
 
     if summary.stopped is None:

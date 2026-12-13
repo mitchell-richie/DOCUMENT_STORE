@@ -36,6 +36,22 @@ class Models:
 
 
 @dataclass(frozen=True)
+class EmbeddingModel:
+    """An embedding model and the text prefixes it expects.
+
+    Some models are trained with task prefixes (nomic-embed-text:
+    "search_document: " and "search_query: "). The document prefix is put
+    before chunk text at embedding time and the query prefix before the
+    query at search time. A model with no prefixes gets unchanged text.
+    """
+
+    name: str
+    dimensions: int
+    document_prefix: str = ""
+    query_prefix: str = ""
+
+
+@dataclass(frozen=True)
 class Settings:
     paths: Paths
     gateway: GatewayConfig
@@ -47,6 +63,63 @@ class Settings:
     ocr_dpi: int
     classification: ClassificationConfig
     routing: RoutingConfig
+    # Per-model entries from [embedding_models."<name>"], keyed by model name.
+    embedding_models: dict[str, EmbeddingModel] = field(default_factory=dict)
+
+    def embedding_model(self, name: str | None = None) -> EmbeddingModel:
+        """Settings for an embedding model; the active one (models.embedding) by default.
+
+        Raises:
+            ConfigError: if a model other than the active one has no entry
+                giving its dimensions.
+        """
+        name = name or self.models.embedding
+        entry = self.embedding_models.get(name)
+        if entry is not None:
+            return entry
+        if name == self.models.embedding:
+            return EmbeddingModel(name=name, dimensions=self.models.embedding_dimensions)
+        raise ConfigError(
+            f'embedding model {name} has no [embedding_models."{name}"] entry giving its dimensions'
+        )
+
+
+def _embedding_models(raw: dict, models: Models) -> dict[str, EmbeddingModel]:
+    """Parse [embedding_models."<name>"] tables.
+
+    The active model's dimensions default to models.embedding_dimensions and
+    must agree with it when given.
+    """
+    if not isinstance(raw, dict):
+        raise ConfigError("embedding_models must be a table of model tables")
+    result: dict[str, EmbeddingModel] = {}
+    for name, entry in raw.items():
+        if not isinstance(entry, dict):
+            raise ConfigError(f'embedding_models."{name}" must be a table')
+        unknown = set(entry) - {"dimensions", "document_prefix", "query_prefix"}
+        if unknown:
+            raise ConfigError(
+                f'embedding_models."{name}": unknown key(s): {", ".join(sorted(unknown))}'
+            )
+        dimensions = entry.get("dimensions")
+        if name == models.embedding:
+            if dimensions is None:
+                dimensions = models.embedding_dimensions
+            elif dimensions != models.embedding_dimensions:
+                raise ConfigError(
+                    f'embedding_models."{name}".dimensions ({dimensions}) differs from '
+                    f"models.embedding_dimensions ({models.embedding_dimensions})"
+                )
+        if isinstance(dimensions, bool) or not isinstance(dimensions, int) or dimensions < 1:
+            raise ConfigError(f'embedding_models."{name}".dimensions must be a positive integer')
+        prefixes = {}
+        for key in ("document_prefix", "query_prefix"):
+            value = entry.get(key, "")
+            if not isinstance(value, str):
+                raise ConfigError(f'embedding_models."{name}".{key} must be a string')
+            prefixes[key] = value
+        result[name] = EmbeddingModel(name=name, dimensions=dimensions, **prefixes)
+    return result
 
 
 def load_settings(path: Path = DEFAULT_CONFIG_PATH) -> Settings:
@@ -95,6 +168,13 @@ def load_settings(path: Path = DEFAULT_CONFIG_PATH) -> Settings:
         raise ConfigError(f"Missing configuration section: {exc.args[0]}") from exc
     routing=RoutingConfig(mapping=dict(routing_raw))
 
+    models = Models(
+        embedding=models_raw["embedding"],
+        embedding_dimensions=int(models_raw["embedding_dimensions"]),
+        extraction=models_raw["extraction"],
+        generation=models_raw["generation"],
+    )
+
     return Settings(
         paths=Paths(
             project_dir=project_dir,
@@ -111,12 +191,7 @@ def load_settings(path: Path = DEFAULT_CONFIG_PATH) -> Settings:
             retries=int(gateway_raw.get("retries", 2)),
             embed_batch_size=int(gateway_raw.get("embed_batch_size", 32)),
         ),
-        models=Models(
-            embedding=models_raw["embedding"],
-            embedding_dimensions=int(models_raw["embedding_dimensions"]),
-            extraction=models_raw["extraction"],
-            generation=models_raw["generation"],
-        ),
+        models=models,
         chunk_max_chars=int(chunking_raw["max_chars"]),
         chunk_overlap_chars=int(chunking_raw["overlap_chars"]),
         ocr_confidence_threshold=float(ocr_raw["confidence_threshold"]),
@@ -124,6 +199,7 @@ def load_settings(path: Path = DEFAULT_CONFIG_PATH) -> Settings:
         ocr_dpi=int(ocr_raw["dpi"]),
         classification=classification,
         routing=routing,
+        embedding_models=_embedding_models(raw.get("embedding_models", {}), models),
     )
 
 

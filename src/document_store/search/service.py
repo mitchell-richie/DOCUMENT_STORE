@@ -71,6 +71,9 @@ class QueryEmbedder(Protocol):
 class VectorSettings:
     model: str
     dimensions: int
+    # Put before the query when embedding it, for models trained with task
+    # prefixes (STORY-4.6). Empty for models without one.
+    query_prefix: str = ""
 
 
 def _is_iso_date(value: str) -> bool:
@@ -267,7 +270,7 @@ def vector_ranking(
         raise SearchError(
             f"no embeddings for model {settings.model} ({table}); run the embedding stage first"
         )
-    result = embedder.embed([query], settings.model)
+    result = embedder.embed([settings.query_prefix + query], settings.model)
     if result.dimensions != settings.dimensions:
         raise SearchError(
             f"model {settings.model} returned {result.dimensions} dimensions; "

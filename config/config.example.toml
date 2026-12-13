@@ -27,6 +27,20 @@ embedding_dimensions = 1024
 extraction = "qwen2.5:7b-instruct"
 generation = "qwen2.5:7b-instruct"
 
+# Per-model embedding settings. A model needs an entry to be embedded or
+# searched with --model, and to have prefixes applied. Prefixes are put
+# before chunk text when embedding and before the query when searching;
+# a model with no prefixes gets unchanged text. Changing a model's prefixes
+# makes its stored vectors inconsistent: the embed stage refuses to add to
+# them until its vector table is dropped and rebuilt.
+[embedding_models."bge-m3"]
+dimensions = 1024
+
+[embedding_models."nomic-embed-text"]
+dimensions = 768
+document_prefix = "search_document: "
+query_prefix = "search_query: "
+
 [classification]
 # Rules are evaluated in order; the first match wins. Patterns are
 # gitignore-style globs matched against the path relative to originals/,
