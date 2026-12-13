@@ -5,10 +5,8 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from document_store.config import ConfigError, load_settings
 from document_store.db.connection import connect
@@ -17,6 +15,7 @@ from document_store.extract.ocr import OcrCache
 from document_store.extract.ocr_pipeline import ocr_documents
 from document_store.ingest.runlog import finish_run, start_run
 from document_store.logs import configure_console, run_log_file
+from document_store.ocr.lazy import LazyEngine
 from document_store.ocr.paddle import create_engine
 
 log = logging.getLogger(__name__)
@@ -25,24 +24,6 @@ EXIT_OK = 0
 EXIT_FILE_ERRORS = 1
 EXIT_CONFIG_ERROR = 2
 EXIT_UNEXPECTED = 3
-
-
-class LazyEngine:
-    """Creates the OCR engine on first use.
-
-    Loading the models takes time, and a run served entirely from the OCR
-    cache never needs them.
-    """
-
-    def __init__(self, factory: Callable[[], Any]) -> None:
-        self._factory = factory
-        self._engine: Any = None
-
-    def predict(self, input: str) -> Any:
-        if self._engine is None:
-            log.info("loading OCR models")
-            self._engine = self._factory()
-        return self._engine.predict(input)
 
 
 def main(argv: list[str] | None = None) -> int:

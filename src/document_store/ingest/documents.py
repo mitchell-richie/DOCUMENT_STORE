@@ -11,7 +11,8 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from document_store.constants import PROCESSING_ROUTES, ROUTE_RESTRICTIVENESS
+from document_store.chunking.persist import delete_document_chunks
+from document_store.constants import CONTENT_ROUTES, PROCESSING_ROUTES, ROUTE_RESTRICTIVENESS
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,25 @@ def most_restrictive(routes: list[str]) -> str:
         if route not in PROCESSING_ROUTES:
             raise ValueError(f"Unrecognised processing_route {route!r}")
     return max(routes, key=ROUTE_RESTRICTIVENESS.__getitem__)
+
+
+def _remove_content_if_leaving_content_route(
+    conn: sqlite3.Connection, document_id: int, current: str, new_route: str
+) -> None:
+    """Delete derived content when a document moves off a content route (STORY-4.11).
+
+    Documents on `external` and `index_only` must hold no chunks, FTS
+    entries, or vectors. Called inside the transaction that changes the
+    route, so the two take effect together. Moving back onto a content route
+    restores nothing; the next chunk and embed runs rebuild the data.
+    """
+    if current in CONTENT_ROUTES and new_route not in CONTENT_ROUTES:
+        removed = delete_document_chunks(conn, document_id)
+        if removed:
+            log.info(
+                "document %s moved to %s: removed %d chunk(s) and their vectors",
+                document_id, new_route, removed,
+            )
 
 
 def _now() -> str:
@@ -108,6 +128,7 @@ def create_or_update_document(
                 "UPDATE document SET processing_route = ?, doc_class = ?, title = ? WHERE id = ?",
                 (effective, doc_class, title, document_id),
             )
+        _remove_content_if_leaving_content_route(conn, document_id, current, effective)
         conn.execute(
             "INSERT INTO document_route_change "
             "(document_id, from_route, to_route, change_kind, is_downgrade, "
@@ -147,6 +168,7 @@ def _apply_route_change(
         "UPDATE document SET processing_route = ? WHERE id = ?",
         (new_route, document_id),
     )
+    _remove_content_if_leaving_content_route(conn, document_id, current, new_route)
     conn.execute(
         "INSERT INTO document_route_change "
         "(document_id, from_route, to_route, change_kind, is_downgrade, "

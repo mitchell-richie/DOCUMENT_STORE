@@ -10,8 +10,9 @@ for multi-user or production deployment.
 
 ## Status
 
-Early development (EPIC-1: project foundation). See `docs/architecture.md`
-and `docs/backlog.md` for the full design and task list.
+Phase 2 (EPIC-4: chunking, search, and embeddings) in progress: ingestion,
+OCR, chunking, embedding, and hybrid search with filters work from the command
+line. See `ARCHITECTURE.md` and `BACKLOG.md` for the full design and task list.
 
 ## Requirements
 
@@ -89,7 +90,7 @@ content. Routes, from most to least restrictive:
 |-------|---------|
 | `local_only` | Processed locally only; never sent to cloud services |
 | `index_only` | Registered and searchable by metadata; not chunked or embedded |
-| `external` | Handled by another tool (e.g. bank statements); not chunked or embedded |
+| `external` | Handled by another tool (e.g. bank statements); not chunked or embedded. An `external_record` keyed on the file's SHA-256 links it to that tool |
 | `standard` | Processed normally; cloud services permitted if enabled |
 
 ### How routes are assigned
@@ -107,6 +108,14 @@ Route changes are manual and recorded in the `document_route_change` table.
 
 Every change records the previous and new route, the reason, and whether the
 risk was acknowledged.
+
+Moving a document from `standard` or `local_only` to `external` or
+`index_only`, whether by reclassification, a manual route change, or a more
+restrictive copy found at ingestion, deletes its chunks, keyword index
+entries, vectors, and any extracted mentions or evidence citing those chunks,
+in the same transaction as the route change. Its original file and OCR cache
+are kept. If the document later returns to a content route, the chunk and
+embedding stages rebuild its data on their next run.
 
 > Downgrading an in camera document may expose its content to processing that
 > the original classification was designed to prevent. Confirm that you are
@@ -147,58 +156,22 @@ uv run python -m document_store.ingest.review_cli reclassify <id> <class> --reas
 If acknowledgment is needed and not given, the command prints a warning and
 makes no change.
 
-### Effects of reclassification
+### Document dates
 
-- The document's class and route change. Its title does not change.
-- The change is recorded in `document_class_change` and `document_route_change`.
-- A reclassified document keeps its class when the file is re-ingested. Safety
-  still applies: if a later copy of the file is more restrictive, the route
-  is raised, but the class is not changed.
-```
-
-## Verification
-
-Nothing to run for documentation, but if you'd like to confirm the commands match the CLI:
+Search can filter by date, but only documents with a date match. List the
+undated ones, and set a date where you know it:
 
 ```bash
-uv run python -m document_store.ingest.review_cli --help
-uv run python -m document_store.ingest.review_cli reclassify --help
+uv run python -m document_store.ingest.review_cli undated
+uv run python -m document_store.ingest.review_cli set-date <id> 2024-05-03 --reason "date in the letterhead"
+uv run python -m document_store.ingest.review_cli set-date <id> --clear --reason "<why>"
 ```
 
-## Classification Review
-
-Documents that match no classification rule are assigned the class
-`unclassified` and routed `local_only`, so they are never sent to cloud
-services until reviewed.
-
-### Listing unclassified documents
-
-```bash
-uv run python -m document_store.ingest.review_cli list
-```
-
-Output shows each document's ID, current route, and title.
-
-### Reclassifying a document
-
-```bash
-uv run python -m document_store.ingest.review_cli reclassify <id> <class> --reason "<why>"
-```
-
-- `<class>` must be a named class, such as `correspondence`, `court_filing`,
-  or `other`. `unclassified` cannot be assigned manually.
-- `--reason` is required and recorded in the audit trail.
-
-### Risk acknowledgment
-
-| Change | Acknowledgment needed? |
-|--------|------------------------|
-| `unclassified` → any class | No |
-| Any class → a more restrictive route | No |
-| Any class → a less restrictive route (for example `in_camera` → `correspondence`) | **Yes**: add `--acknowledge-risk` |
-
-If acknowledgment is needed and not given, the command prints a warning and
-makes no change.
+Email messages get their date from when they were sent, once email import
+exists (EPIC-5). A date you set by hand always takes precedence, and clearing
+it restores the email date. Every change is recorded in
+`document_date_change`. No date is guessed from document text or file
+details.
 
 ### Effects of reclassification
 
@@ -207,6 +180,65 @@ makes no change.
 - A reclassified document keeps its class when the file is re-ingested. Safety
   still applies: if a later copy of the file is more restrictive, the route
   is raised, but the class is not changed.
+
+## Processing Stages
+
+Each stage is a separate command, run from the project root, and each run is
+recorded in `processing_run` with a log file in `logs/`.
+
+| Order | Command | Purpose |
+|-------|---------|---------|
+| 1 | `uv run python -m document_store.ingest [path]` | Register, classify, and route files under `originals/` |
+| 2 | `uv run python -m document_store.extract.ocr_cli` | OCR image-only pages and flag low-confidence ones for review |
+| 3 | `uv run python -m document_store.chunking` | Build searchable chunks from every document on a content route |
+| 4 | `uv run python -m document_store.embedding [--limit N]` | Embed chunks that lack a vector for the configured model, through the LLM Gateway |
+
+Chunking uses OCR results from `cache/`, and OCRs any page not yet cached,
+so stage 2 is optional but avoids repeating OCR later. Documents routed
+`external` or `index_only` are never chunked. Re-running the chunk stage
+only rewrites documents whose chunks would change, and drops any embeddings
+for those documents; settings are under `[chunking]` in `config.toml`.
+
+Embedding sends chunk text only to the LLM Gateway, in batches of
+`gateway.embed_batch_size`, using `models.embedding` and
+`models.embedding_dimensions`. Each batch is saved as it completes, so if
+the gateway becomes unavailable the stage exits with status 1 and a re-run
+continues where it stopped. Re-running after re-chunking embeds only the new
+chunks.
+
+## Searching
+
+```bash
+uv run python -m document_store.search "deposit O'Brien"
+uv run python -m document_store.search '"signed in March"' --mode keyword
+uv run python -m document_store.search "withheld money" --mode vector --limit 5 --json
+```
+
+| Mode | How results are found | Needs the gateway |
+|------|-----------------------|-------------------|
+| `hybrid` (default) | Keyword and vector results merged by reciprocal rank fusion | Yes |
+| `keyword` | FTS5 BM25 over chunk text | No |
+| `vector` | Nearest chunks to the query embedding, for the configured model | Yes |
+
+Each word in the query is matched on its own; a double-quoted phrase must
+appear as written. Punctuation and search operators are matched as text.
+Each result shows the document, page range, chunk character offsets, and a
+snippet with matched words marked `«like this»`. Documents routed `external`
+or `index_only` never appear. Search writes nothing to the database or logs;
+if the gateway is unavailable, use `--mode keyword`.
+
+Filters narrow the search before ranking; all given filters must pass:
+
+| Flag | Keeps |
+|------|-------|
+| `--from YYYY-MM-DD`, `--to YYYY-MM-DD` | Documents dated in the range (inclusive). Undated documents are left out unless `--include-undated` is given; see [Document dates](#document-dates) |
+| `--class DOC_CLASS` (repeatable) | Documents of any of the given classes |
+| `--entity ENTITY_ID` (repeatable) | Documents that mention every given entity, ignoring rejected mentions |
+| `--min-ocr-confidence 0-1` | Chunks with at least this OCR confidence; chunks with no OCR text always pass |
+
+```bash
+uv run python -m document_store.search "deposit" --class correspondence --from 2024-01-01 --include-undated
+```
 
 ## Verifying the Setup
 

@@ -161,6 +161,14 @@ flowchart LR
 
 **GW-4: Verify logs contain no prompt text**
 
+**GW-5: Report model version on /embed**
+
+- Return the model's digest (or tag) with each embedding response, so the embed stage can record the exact model version in `processing_run` (Architecture, Section 8.5)
+
+*Acceptance criteria:*
+- [ ] `/embed` response includes the model version
+- [ ] case-dms embed stage records it in the run parameters
+
 ---
 
 ## 4. Phase 1: Ingestion, Routing, and Extraction
@@ -206,9 +214,9 @@ flowchart LR
 - Rules are defined in config, not code
 
 *Acceptance criteria:*
-- [ ] Bank statement files are classified as `financial_statement` by configured pattern
-- [ ] In camera material classified by configured folder or pattern
-- [ ] Rules are testable with fixture filenames
+- [x] Bank statement files are classified as `financial_statement` by configured pattern
+- [x] In camera material classified by configured folder or pattern
+- [x] Rules are testable with fixture filenames
 
 **STORY-2.4: Routing engine**
 
@@ -256,7 +264,7 @@ flowchart LR
 - [x] Registering a file with a supported type creates exactly one top-level `document` row for its `source_file`
 - [x] Re-running creates no duplicate documents
 - [x] A file present at multiple paths takes the most restrictive route across all locations, and the document row is updated if a later location is more restrictive
-- [ ] `financial_statement` documents create a `document` row and an `external_record` row, and no chunks
+- [x] `financial_statement` documents create a `document` row and an `external_record` row, and no chunks
 - [x] `doc_class` and `processing_route` are stored on the document
 - [x] The document row's `title` defaults to the file name
 
@@ -381,11 +389,13 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 | STORY-4.3 | Chunk persistence and offsets | P0 | S | STORY-4.2, STORY-1.4 |
 | STORY-4.4 | FTS5 indexing | P0 | S | STORY-4.3 |
 | STORY-4.5 | Embedding generation via Ollama | P0 | M | STORY-4.3, STORY-1.5 |
-| STORY-4.6 | Embedding model comparison | P1 | M | STORY-4.5 |
+| STORY-4.6 | Embedding model comparison | P1 | M | STORY-4.5, STORY-10.1, STORY-10.2 |
 | STORY-4.7 | Hybrid search service | P0 | M | STORY-4.4, STORY-4.5 |
 | STORY-4.8 | Search filters | P1 | M | STORY-4.7 |
 | STORY-4.9 | Search interface (minimal) | P1 | M | STORY-4.7, STORY-12.1 |
 | STORY-4.10 | Excluded-route enforcement in chunking | P0 | S | STORY-2.4, STORY-4.2 |
+| STORY-4.11 | Remove derived data on reclassification off a content route | P1 | S | STORY-2.4, STORY-4.4, STORY-4.5 |
+| STORY-4.12 | Populate document dates | P1 | M | STORY-4.8 |
 
 **STORY-4.1: Structure detection**
 
@@ -393,8 +403,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Output is a structure map used by the chunker
 
 *Acceptance criteria:*
-- [ ] Fixture with numbered paragraphs yields correct paragraph numbers
-- [ ] Fixture with headings yields heading hierarchy
+- [x] Fixture with numbered paragraphs yields correct paragraph numbers
+- [x] Fixture with headings yields heading hierarchy
 
 **STORY-4.2: Structure-aware chunker**
 
@@ -402,9 +412,9 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Deterministic: same input produces same chunks
 
 *Acceptance criteria:*
-- [ ] Re-running on the same input produces byte-identical chunk output
-- [ ] No chunk exceeds configured maximum size except where a single sentence does
-- [ ] Chunks retain page start and end
+- [x] Re-running on the same input produces byte-identical chunk output
+- [x] No chunk exceeds configured maximum size except where a single sentence does
+- [x] Chunks retain page start and end
 
 **STORY-4.3: Chunk persistence and offsets**
 
@@ -412,8 +422,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Offsets allow highlighting in the source
 
 *Acceptance criteria:*
-- [ ] Stored text at character offsets matches chunk text
-- [ ] Ordinal is contiguous per document
+- [x] Stored text at character offsets matches chunk text
+- [x] Ordinal is contiguous per document
 
 **STORY-4.4: FTS5 indexing**
 
@@ -421,8 +431,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Index updated on insert and on chunk deletion
 
 *Acceptance criteria:*
-- [ ] Exact-phrase query returns expected chunk
-- [ ] Name with punctuation is searchable
+- [x] Exact-phrase query returns expected chunk
+- [x] Name with punctuation is searchable
 
 **STORY-4.5: Embedding generation via Ollama**
 
@@ -431,18 +441,21 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Skips chunks already embedded for the active model
 
 *Acceptance criteria:*
-- [ ] All chunks in a fixture document receive an embedding
-- [ ] Re-running creates no duplicate embeddings
-- [ ] `processing_run` records model, count, and duration
+- [x] All chunks in a fixture document receive an embedding
+- [x] Re-running creates no duplicate embeddings
+- [x] `processing_run` records model, count, and duration
 
 **STORY-4.6: Embedding model comparison**
 
 - Evaluate `bge-m3` and `nomic-embed-text` on the evaluation query set (EPIC-10)
 - Record throughput on CPU and retrieval results
+- Models that expect task prefixes (e.g. `nomic-embed-text`: `search_document:` / `search_query:`) are configured per model and applied by both the embed stage and search
 
 *Acceptance criteria:*
 - [ ] Comparison report produced with retrieval results and timing
 - [ ] Default embedding model selected and recorded in config
+- [ ] Chunk text is embedded with the model's document prefix and queries with its query prefix; a model with no prefixes configured gets unchanged text (covered by tests)
+- [ ] The prefixes used are recorded in the embed run's `processing_run` parameters
 
 **STORY-4.7: Hybrid search service**
 
@@ -450,8 +463,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Returns chunk, document, page, and highlighted snippet
 
 *Acceptance criteria:*
-- [ ] Query returns merged results with source metadata
-- [ ] Keyword-only and vector-only modes are available for testing
+- [x] Query returns merged results with source metadata
+- [x] Keyword-only and vector-only modes are available for testing
 
 **STORY-4.8: Search filters**
 
@@ -459,8 +472,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Filters applied in SQL before ranking
 
 *Acceptance criteria:*
-- [ ] Each filter narrows results as expected in a test
-- [ ] Filters combine correctly
+- [x] Each filter narrows results as expected in a test
+- [x] Filters combine correctly
 
 **STORY-4.9: Search interface (minimal)**
 
@@ -477,8 +490,29 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - `external_record` created in their place
 
 *Acceptance criteria:*
-- [ ] A bank statement fixture produces no chunks and no embeddings
-- [ ] Route enforcement is covered by an automated test
+- [x] A bank statement fixture produces no chunks and no embeddings
+- [x] Route enforcement is covered by an automated test
+
+**STORY-4.11: Remove derived data on reclassification off a content route**
+
+- Reclassifying a chunked document onto the `external` or `index_only` route currently leaves its chunks, FTS entries, and vectors in place. The embed stage skips them, but they remain searchable by keyword
+- Reclassification deletes the document's chunks and removes their vectors from every embedding table, in the same transaction as the route change
+- The same applies to a manual route change and to an automatic upgrade at ingestion (a more restrictive copy of the file)
+
+*Acceptance criteria:*
+- [x] A chunked document reclassified to `financial_statement` has no chunks, FTS matches, or vectors afterwards
+- [x] Reclassification between content routes leaves chunks and vectors unchanged
+
+**STORY-4.12: Populate document dates**
+
+- Nothing sets `document.doc_date`, so the search date filter (STORY-4.8) excludes every document unless undated ones are included
+- Set `doc_date` for each document from its most reliable source: `sent_at` for email messages (EPIC-5); manual entry for other documents. Text, filename, and PDF metadata dates were assessed and rejected as unreliable (Architecture 7.3.3)
+- Record where each date came from, so a derived date can be told from a confirmed one
+
+*Acceptance criteria:*
+- [x] Email documents have `doc_date` equal to the date part of `sent_at`
+- [x] Each document date records its source
+- [x] A date-filtered search over fixture documents returns dated documents without `--include-undated`
 
 ---
 
@@ -511,9 +545,12 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 
 - Creates `document` and `email_message` records with `Message-ID`, `In-Reply-To`, `References`, `sent_at`, from, to, cc, subject
 
+- Calls `apply_email_dates` (STORY-4.12) after storing messages, so email documents get their `doc_date`
+
 *Acceptance criteria:*
 - [ ] Every message in fixture has a corresponding `email_message` row
 - [ ] `sent_at` is stored in UTC with original timezone retained
+- [ ] Every message with a `sent_at` has `doc_date` set from it, with source `email_sent_at`
 
 **STORY-5.3: Message deduplication**
 
@@ -1071,7 +1108,7 @@ Scope: foundation plus the thinnest end-to-end slice through a single file type.
 |-----------|---------|------------------|
 | Classification rules for in camera material (folder, filename, or metadata) | STORY-2.3 | Case owner |
 | Applicable court restrictions on storage and processing | STORY-2.4, STORY-11.5 | Case owner and legal advisers |
-| Bank statement file pattern and external tool interface | STORY-2.3, STORY-4.10 | Case owner |
+| External tool interface for bank statements. The `external_record` link is keyed on the source SHA-256 (STORY-2.8); the tool's own identifier and `summary_date_range` are still to be defined | STORY-4.10 | Case owner |
 | Frontend framework choice (Streamlit or HTMX) | STORY-12.1 | Architecture review |
 | Default embedding and extraction models | STORY-4.6, STORY-6.12 | Benchmark results |
 | Threshold values (OCR confidence, gap days, chunk size) | STORY-3.9, STORY-5.9, STORY-4.2 | Evaluation results |

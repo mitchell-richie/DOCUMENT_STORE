@@ -67,13 +67,21 @@ def nearest(
     table: str,
     query: Sequence[float],
     limit: int,
+    within: tuple[str, Sequence[object]] | None = None,
 ) -> list[tuple[int, float]]:
-    """Return (chunk_id, distance) pairs for the nearest vectors, closest first."""
-    rows = conn.execute(
-        f"SELECT chunk_id, distance FROM {table} "
-        "WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
-        (sqlite_vec.serialize_float32(list(query)), limit),
-    ).fetchall()
+    """Return (chunk_id, distance) pairs for the nearest vectors, closest first.
+
+    `within` is an optional (subquery, parameters) pair selecting the chunk
+    IDs to search among. The restriction is applied before the neighbour
+    search, so up to `limit` results come from the restricted set.
+    """
+    sql = f"SELECT chunk_id, distance FROM {table} WHERE embedding MATCH ? AND k = ?"
+    params: list[object] = [sqlite_vec.serialize_float32(list(query)), limit]
+    if within is not None:
+        subquery, within_params = within
+        sql += f" AND chunk_id IN ({subquery})"
+        params.extend(within_params)
+    rows = conn.execute(sql + " ORDER BY distance", params).fetchall()
     return [(row["chunk_id"], row["distance"]) for row in rows]
 
 

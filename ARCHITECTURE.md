@@ -1,6 +1,6 @@
 # Case Document Management System: Architecture
 
-**Status:** Draft v0.7
+**Status:** Draft v0.18
 
 **Scope:** Single-user, local-first system for managing, searching, and analysing documents and communications relating to an ongoing court case.
 
@@ -27,6 +27,12 @@
 **Changes from v0.13** Documents and pages below OCR confidence threshold flagged for review (STORY-3.9)
 
 **Changes from v0.14** Implement batch OCR pipeline and CLI
+
+**Changes from v0.15** Documents on the `external` route receive an `external_record` at ingestion and on reclassification (STORY-2.8). Adds `EXTERNAL_SYSTEMS` and the startup check that every class routed `external` has a named system.
+
+**Changes from v0.16** Structure detection, the chunker, chunk persistence, and the chunking stage are implemented (STORY-4.1 to 4.4, 4.10). Adds the canonical text and structure map design (Section 6.4), the `chunking` package, and the `chunk` run stage.
+
+**Changes from v0.17** Embedding (STORY-4.5), hybrid search (STORY-4.7), search filters (STORY-4.8), removal of derived data when a document leaves a content route (STORY-4.11), and document dates (STORY-4.12) are implemented. Updates Section 8.5 and adds the search implementation to Section 8.11; adds the leaving-a-content-route rule to Section 7.3.1; adds `doc_date_source` and `document_date_change` to Section 7.2 and the date rules in Section 7.3.3.
 
 ---
 
@@ -464,6 +470,92 @@ cache/<source-sha256>-p<page:04d>-<engine-tag>.json
 
 ---
 
+## 6.4 Chunking Components
+
+### 6.4.1 Canonical Text
+
+Each extractor produces a different shape (PDF pages, Word blocks, one OCR
+page for an image). The chunker works on one representation: the
+**canonical text**, a single string rebuilt deterministically from the
+extraction, and a sequence of **segments** mapping ranges of it back to
+pages or blocks (`chunking/text.py`).
+
+| Format | Canonical text | Segments |
+|--------|----------------|----------|
+| PDF | Page texts joined with a form feed (`\f`) | One per page; OCR text substitutes for a page with no usable text layer, with its confidence |
+| DOCX | Block texts joined with a blank line | One per block, typed heading, paragraph, or table row |
+| Image | The OCR text | One page, with its confidence |
+
+Chunk character offsets index into the canonical text, and a chunk's text is
+always `canonical[char_start:char_end]`. A viewer can rebuild the same string
+from the original and highlight the passage; for a PDF, page-relative offsets
+are the canonical offset minus the page segment's `char_start`.
+
+### 6.4.2 Structure Map
+
+Structure detection (`chunking/structure.py`) turns the canonical text into
+an ordered sequence of **units**: headings, numbered paragraphs, plain
+paragraphs, and table rows, each with page and character range. Rules:
+
+| Signal | Effect |
+|--------|--------|
+| Word heading style | Heading unit, with its level |
+| Short line in capitals, no lowercase (page text) | Heading unit, level 1 |
+| Line starting with a paragraph marker: `1.` `12)` `1.2` `1.2.3` `(3)` `[4]` `(a)` `(iv)` | Starts a numbered paragraph; the number is recorded as written |
+| Blank line or page break | Ends the current unit |
+| Any other line | Continues the current unit |
+
+A single number needs a dot or bracket (`3.` or `3)`), so a date such as
+`3 May` is not a marker. Units never span pages or blocks.
+
+### 6.4.3 Chunker
+
+The chunker (`chunking/chunker.py`) is a pure function of the structure map
+and the `[chunking]` settings:
+
+```mermaid
+flowchart TD
+    A[Units in document order] --> B{Unit longer than max_chars?}
+    B -- No --> C[Pack with preceding units<br/>until max_chars would be exceeded]
+    B -- Yes --> D[Split at sentence boundaries<br/>into windows of at most max_chars]
+    D --> E[Each window after the first repeats<br/>the trailing sentences that fit in overlap_chars]
+    C --> F{Heading?}
+    F -- Yes --> G[Start a new chunk:<br/>a heading stays with the text it introduces]
+    F -- No --> H[Continue current chunk]
+    E --> I[Each window is its own chunk;<br/>never packed with neighbours]
+    G --> J[Chunk: ordinal, offsets, page range,<br/>lowest OCR confidence]
+    H --> J
+    I --> J
+```
+
+**Rules:**
+
+- A chunk may span pages (`page_start` to `page_end`) but never a heading.
+- Sentence boundaries are `.`, `!`, or `?` followed by whitespace, except after a paragraph marker or a common abbreviation (`Mr.`, `No.`, `para.`, `Ltd.`, and similar).
+- A single sentence longer than `max_chars` stays whole; it is the only way a chunk exceeds the limit.
+- `ocr_confidence` is the lowest confidence of any OCR page the chunk draws on, or null where no OCR text is involved.
+- `chunk_method` records `CHUNK_METHOD` (`structure-v1`), bumped when these rules change so old chunks can be told from new.
+
+### 6.4.4 Persistence and the Chunk Stage
+
+`chunking/persist.py` compares the new chunks with those stored for the
+document. If they are identical, nothing is written and chunk IDs are kept,
+so existing embeddings stay valid. Otherwise the old chunks are deleted
+(FTS5 follows by trigger), their vectors are removed from every embedding
+table (vector tables carry no foreign key), and the new set is inserted in
+one transaction.
+
+The chunk stage (`python -m document_store.chunking`) runs over every
+top-level document on a content route (`local_only` or `standard`) with a
+chunkable type (PDF, DOCX, image). Documents on the `external` and
+`index_only` routes are never candidates, so they never receive chunks
+(STORY-4.10). OCR text comes from the OCR cache; a page not yet cached is
+OCR'd during the run, so the stage does not require an earlier OCR run. Each
+run is recorded in `processing_run` with stage `chunk`, `model_id` set to the
+chunk method, and the chunking settings in `parameters`.
+
+---
+
 ## 7. Data Model
 
 ### 7.1 Conceptual Entity Relationships
@@ -500,7 +592,7 @@ erDiagram
 |-------|---------|------------------|-------------|
 | `source_file` | One row per unique file content | id, sha256, size_bytes, mime_type, imported_at | `sha256` unique |
 | `source_file_location` | Each path at which a file was found | id, source_file_id, path, first_seen_at | `path` unique; cascades from `source_file` |
-| `document` | Logical document (a PDF, a Word file, an email message, or an attachment) | id, source_file_id, parent_id, title, doc_class, processing_route, doc_date, low_confidence, created_at | `doc_class` and `processing_route` restricted to defined values; `parent_id` supports attachments |
+| `document` | Logical document (a PDF, a Word file, an email message, or an attachment) | id, source_file_id, parent_id, title, doc_class, processing_route, doc_date, doc_date_source, low_confidence, created_at | `doc_class` and `processing_route` restricted to defined values; `parent_id` supports attachments; `doc_date` and `doc_date_source` set together, `doc_date` as `YYYY-MM-DD` (Section 7.3.3) |
 | `external_record` | Pointer to a record held by another tool (e.g. bank statement categorisation) | id, document_id, external_system, external_id, summary_date_range | `(external_system, external_id)` unique |
 | `chunk` | Citable text unit | id, document_id, ordinal, page_start, page_end, text, char_start, char_end, chunk_method, ocr_confidence | `(document_id, ordinal)` unique; `char_end >= char_start`; `ocr_confidence` between 0 and 1 |
 | `chunk_embedding_<model>_<dimensions>` | One vec0 table per embedding model and dimension, e.g. chunk_embedding_bge_m3_1024 | chunk_id (primary key), embedding (fixed-length float vector) | A model or dimension change creates a new table rather than mixing incompatible vectors. |
@@ -520,6 +612,7 @@ erDiagram
 | `schema_migrations` | Applied migration versions | version, name, applied_at | Managed by the migration runner |
 | `document_route_change` | Audit trail for every change to a document's processing route | id, document_id, from_route, to_route, change_kind, is_downgrade, risk_acknowledged, reason, changed_at | `change_kind` is `automatic` or `manual`; `from_route`/`to_route` restricted to the routes in Section 7.3.1 |
 | `document_page_ocr` | Per-page OCR confidence and review state (STORY-3.9). document.low_confidence is derived from this table. |  id, document_id, page_number, engine, engine_tag, mean_confidence, low_confidence, recorded_at, reviewed_at, review_note | (document_id, page_number) unique and a cascade from document |
+| `document_date_change` | Audit trail for every change to a document's date (STORY-4.12) | id, document_id, from_date, from_source, to_date, to_source, reason, changed_at | Sources restricted to those in Section 7.3.3; cascades from `document` |
 
 > `document` carries a partial unique index, `idx_document_source_top_level`, on `source_file_id` where `parent_id IS NULL`. This guarantees exactly one top-level document per source file; attachments and email messages are children via `parent_id` and are not constrained by this index (EPIC-5).
 
@@ -556,6 +649,7 @@ Processing routes are ranked by restrictiveness, most restrictive first:
 - **Duplicate content.** Where identical content is registered at several locations, the document takes the most restrictive route across them.
 - **Automatic changes never downgrade.** Ingestion may only move a document to a more restrictive route.
 - **Manual downgrades require acknowledgment.** A manual change to a less restrictive route requires explicit acknowledgment of the risk and is recorded in `document_route_change`.
+- **Leaving a content route removes derived content.** When a document moves from `standard` or `local_only` to `external` or `index_only` (by reclassification, manual route change, or an automatic upgrade at ingestion), its chunks are deleted in the same transaction as the route change. FTS5 entries follow by trigger, rows citing the chunks (entity mentions, event evidence) by foreign-key cascade, and vectors are removed from every embedding table explicitly. The original file and OCR cache are kept. Returning to a content route restores nothing; the next chunk and embed runs rebuild the data.
 - **Schema consistency.** The `CHECK` constraints on `document.processing_route` and `document_route_change` must list the same routes as the code. Tests in `tests/test_route_consistency.py` enforce this.
 
 ### 7.3.2 Document Classes
@@ -571,6 +665,23 @@ Processing routes are ranked by restrictiveness, most restrictive first:
 - `unclassified` is the system default. It is never a valid target for a manual reclassification.
 - `other` is a reviewed decision. Documents stay in `other` until a reviewer changes them, and they do not appear in the unclassified review list.
 - The default route for `unclassified` is `local_only`, so unreviewed material is never cloud-eligible.
+
+### 7.3.3 Document Dates
+
+`document.doc_date` is the date a document was written or sent, as `YYYY-MM-DD`. `document.doc_date_source` records where it came from; the two are set together or not at all (enforced by a `CHECK` constraint). Sources, highest precedence first:
+
+| Precedence | Source | Set by |
+|------------|--------|--------|
+| 2 | `manual` | The user: `review_cli set-date <id> <YYYY-MM-DD> --reason "..."`. Never replaced automatically |
+| 1 | `email_sent_at` | `ingest/dates.py: apply_email_dates`, from the date part of `email_message.sent_at`. Email persistence (STORY-5.2) calls it after storing messages |
+
+**Rules:**
+
+- **Source of truth.** The precedence is defined in code (`DATE_SOURCE_PRECEDENCE` in `constants.py`). The `CHECK` constraints in migration 0007 must list the same sources; `tests/test_dates.py` checks this.
+- **Precedence.** An automatic source never replaces a date from a higher source. Clearing a manual date (`set-date <id> --clear`) restores the email date, if there is one.
+- **Audit.** Every change, manual or automatic, is recorded in `document_date_change` with the previous and new date and source, and a reason.
+- **No guessed dates.** Dates are not taken from document text, filenames, or PDF metadata. In the corpus, text dates are mostly of events the document refers to (spanning several years per document), no filename carries a date, and PDF creation dates record when the file was produced (browser print, Word export, phone scan). EPIC-6 extraction may later propose a date for each document, for review before it is applied.
+- **Email day boundary.** The date part of `sent_at` is taken as stored. `sent_at` is in UTC (STORY-5.2), so a message sent late in the evening west of UTC, or early in the morning east of it, can carry the neighbouring day; a manual date corrects it. The case is handled from Ireland (UTC in winter, UTC+1 in summer), so for locally sent mail this affects only messages sent between midnight and 1am Irish summer time, and the UTC date is kept.
 
 ### 7.4 Design Notes
 
@@ -595,6 +706,7 @@ Processing routes are ranked by restrictiveness, most restrictive first:
 - **All other downgrades require acknowledgment.** For example, `in_camera` → `correspondence` requires `risk_acknowledged=True`.
 - **Sticky classification.** Once a document has a manual class decision (a row in `document_class_change`), automatic ingestion may still upgrade its route for safety, but it does not change `doc_class` or `title`.
 - **`other` cannot be downgraded.** `standard` is the least restrictive route, so reclassifying a document from `other` can only keep or raise its route.
+- **External records.** A document whose stored route is `external` receives one `external_record` (`ingest/external.py`), created at ingestion and on manual reclassification. `external_system` is the name from `EXTERNAL_SYSTEMS` for the document's class; `external_id` is the source file's SHA-256, so the other tool can locate the same content without sharing database identifiers. `summary_date_range` is left for the other tool. The decision uses the stored route, not the incoming one: duplicate content already held at a more restrictive route gets no record. An existing record is kept if the route is later raised; it is a pointer, and the route alone governs processing.
 
 ---
 
@@ -719,7 +831,8 @@ flowchart TD
 
 - Classification requires the file to be located beneath the configured originals root; a path outside it cannot be classified and is rejected before registration proceeds.
 - Per-file failures (I/O errors, database errors) are caught and logged individually; a single failing file does not stop the rest of the run.
-- Chunking, embedding, and extraction are not yet wired into this pipeline; they begin in EPIC-4. `external` and `index_only` routed documents are expected to bypass these steps entirely once implemented.
+- A document whose route is `external` receives an `external_record` (Section 7.4) and nothing else: no OCR, chunking, embedding, or extraction is performed on it. `index_only` documents are likewise registered only.
+- Chunking runs as a separate stage after ingestion (Section 6.4.4), and embedding as a separate stage after chunking (Section 8.5); extraction is not yet wired in.
 
 ### 8.2.1 Ingestion CLI
 
@@ -785,6 +898,7 @@ flowchart TD
 - Quoted reply text is removed from email bodies before chunking. The quoted text remains available in the source file.
 - Each chunk retains character offsets so the interface can highlight the exact passage in the original.
 - Chunks from low-confidence OCR carry `ocr_confidence` so that search results can indicate reliability.
+- The implemented rules, including packing of small units and the abbreviation handling in sentence splitting, are in Section 6.4.
 
 ### 8.5 Embedding Generation
 
@@ -792,17 +906,27 @@ flowchart TD
 sequenceDiagram
     participant P as Pipeline
     participant DB as SQLite
+    participant G as LLM Gateway
     participant O as Ollama
-    P->>DB: Select chunks lacking an embedding for the active model_id
-    loop Batches of N chunks
-        P->>O: POST /api/embed (model, texts)
-        O-->>P: Vectors
-        P->>DB: Insert into chunk_embedding (sqlite-vec)
+    P->>DB: Select chunks on a content route lacking a vector in the active model's table
+    loop Batches of gateway.embed_batch_size chunks
+        P->>G: POST /embed (model, texts)
+        G->>O: POST /api/embed
+        O-->>G: Vectors
+        G-->>P: Vectors and dimensions
+        P->>DB: Insert into chunk_embedding_<model>_<dimensions> (one transaction per batch)
     end
-    P->>DB: Record processing_run (model, count, duration)
+    P->>DB: Finish processing_run (model, count, duration, stop reason)
 ```
 
 Each embedding stores its model identifier. Changing models creates a second embedding set rather than overwriting the first. Search uses one active model at a time.
+
+The embed stage (`python -m document_store.embedding`, module `embedding/pipeline.py`) implements this as follows:
+
+- **Selection.** A chunk is pending if its document is on a content route (`local_only` or `standard`) and it has no row in the vector table for the configured model and dimension. The route is checked again here as a safeguard, although a document leaving a content route has its chunks deleted (Section 7.3.1). Re-running embeds only new chunks; `--limit N` caps a run at the first N pending chunks.
+- **Resumability.** Each batch is committed in its own transaction, so an interrupted run keeps the batches already stored and the next run continues from there. A chunk deleted by re-chunking while its batch is at the gateway is skipped, so no vector is left without a chunk.
+- **Failures.** Any gateway failure stops the run, since embedding failures are not chunk-specific: `401` and `400`/`422` (and a returned dimension that differs from `models.embedding_dimensions`) are configuration errors; `502`/`503`/`504` after the client's retries mean the run is incomplete and can be re-run.
+- **Run record.** Every run, including one that stops or crashes, is finished in `processing_run` with stage `embed`, `model_id` set to the configured model, and a summary of chunks pending, chunks embedded, batches, duration, and the stop reason if any. The model's version (digest) is not yet recorded, because the gateway does not report it (GW-5).
 
 ### 8.6 Entity and Event Extraction (Tiered)
 
@@ -926,6 +1050,25 @@ flowchart TD
     M --> R[Ranked chunks with document,<br/>page, and highlighted snippet]
 ```
 
+The search service (`search/service.py`, command `python -m document_store.search`) implements this as follows.
+
+- **Modes.** `hybrid` fuses both lists; `keyword` and `vector` return one list each, for testing and for use when the gateway is down. Keyword mode makes no gateway call.
+- **Keyword query.** Each word and each double-quoted phrase in the input becomes an FTS5 string, so punctuation and FTS5 operators are matched as text and never raise a syntax error. Terms are joined with `OR`: BM25 ranks chunks matching more terms higher, and a natural-language question still finds chunks lacking some of its words.
+- **Vector query.** The query is embedded through the gateway with `models.embedding` and searched in that model's vector table (exact KNN, L2 distance). A missing table or a returned dimension that differs from `models.embedding_dimensions` is an error, not an empty result.
+- **Fusion.** Each retriever contributes its top `candidates` chunks (default 50). A chunk's score is the sum of `1 / (60 + rank)` over the lists it appears in; ties go to the lower chunk ID, so results are deterministic. The best `limit` (default 10) are returned with their keyword and vector ranks.
+- **Routes.** Only chunks of documents on a content route are returned, in every mode. A document leaving a content route has its chunks deleted (Section 7.3.1), so this check is a safeguard.
+- **Filters.** Filters and the route check form one SQL condition on chunk and document, applied before ranking: the keyword query adds it to the FTS5 match, and the vector query restricts the sqlite-vec KNN search with `chunk_id IN (...)`. A filtered search therefore ranks only chunks that pass, and still returns `limit` results when that many pass. All given filters must pass:
+
+  | Filter | Keeps | Notes |
+  |--------|-------|-------|
+  | Date range (`date_from`, `date_to`) | Documents whose `doc_date` falls in the range, bounds inclusive | Undated documents are excluded unless `include_undated` is set. How dates are set is in Section 7.3.3 |
+  | `doc_classes` | Documents of any listed class | |
+  | `entity_ids` | Every chunk of a document with a mention of each listed entity | Proposed, confirmed, and edited mentions count; rejected ones do not. Document-level, so passages that refer to the entity indirectly are kept |
+  | `min_ocr_confidence` | Chunks whose `ocr_confidence` is at least the threshold | Chunks with no OCR text (null) always pass |
+- **Snippets.** For chunks containing query terms, FTS5 `snippet()` supplies the passage, so highlighted terms are exactly the tokens matched, diacritic folding included. Highlights are returned as offsets into the snippet text, not markup, so a web view can escape the text safely. A chunk found only by vector search shows its opening text.
+- **Results.** Each result carries chunk ID, score and ranks, document ID, title and class, page range, character offsets into the canonical text (Section 6.4.1), and `ocr_confidence`.
+- **Privacy.** Queries and snippets are case content: search writes nothing to the database or log files, and query text is never logged.
+
 ### 8.12 Question Answering (RAG) Flow
 
 ```mermaid
@@ -986,7 +1129,7 @@ Every processing run is recorded in `processing_run`:
 
 | Field | Content |
 |-------|---------|
-| `stage` | Name of the stage (e.g. `ingest`; later `extract`, `ocr`, `embed`, `extract_entities`) |
+| `stage` | Name of the stage (`ingest`, `ocr`, `chunk`; later `embed`, `extract_entities`) |
 | `model_id` | Model used, where applicable |
 | `parameters` | JSON: run inputs, plus a `summary` object once the run completes |
 | `started_at` | Set when the run begins |
@@ -1131,6 +1274,8 @@ src/document_store/
 │   ├── classify.py        # path-based classification
 │   ├── routing.py         # doc_class → processing_route
 │   ├── documents.py       # document records and route changes
+│   ├── external.py        # external_record for documents handled by another tool
+│   ├── candidates.py      # documents a content stage may read; original lookup by hash
 │   ├── review.py          # classification review
 │   ├── runlog.py          # processing_run records
 |   ├── ocr_flags.py       # review ocr pages
@@ -1146,12 +1291,20 @@ src/document_store/
 │   ├── ocr_pipeline.py    # OCR orchestration
 │   ├── ocr_cli.py         # python -m document_store.ocr_cli
 │   └── ocr.py             # OCR cache, fallback, page and image OCR
+├── chunking/
+│   ├── text.py            # canonical text and segments (Section 6.4.1)
+│   ├── structure.py       # structure map: headings, numbered paragraphs (6.4.2)
+│   ├── chunker.py         # packing and sentence splitting (6.4.3)
+│   ├── persist.py         # idempotent chunk storage (6.4.4)
+│   ├── pipeline.py        # chunk stage over candidate documents
+│   └── cli.py             # python -m document_store.chunking
 └── ocr/
     ├── paddle.py          # PaddleOCR wrapper
-    └── tesseract.py       # Tesseract fallback
+    ├── tesseract.py       # Tesseract fallback
+    └── lazy.py            # engine that loads models on first use
 ```
 
-**Layering:** `extract` depends on `ocr` and not the reverse; `ingest` depends on `db` and `constants` and does not depend on `extract` until chunking is wired in (EPIC-4). The extractor classes depend only on ocr, and the two entry-point modules may import ingest and db
+**Layering:** `extract` depends on `ocr` and not the reverse; `ingest` depends on `db` and `constants` and not on `extract`; `chunking` depends on `extract`, `ingest`, and `db`. The extractor classes depend only on `ocr`. Entry-point modules (`ingest/cli.py`, `extract/ocr_cli.py`, `chunking/cli.py`) may import from any package.
 
 ### 10.1.1 File Layout
 
@@ -1185,8 +1338,8 @@ The configuration file is read at startup. It is local to each machine and exclu
 | `[models]` | `embedding_dimensions` | `1024` | Vector length for the embedding model | Creates a new vector table |
 | `[models]` | `extraction` | `"qwen2.5:7b-instruct"` | Entity and event extraction model | Recorded per processing run |
 | `[models]` | `generation` | `"qwen2.5:7b-instruct"` | Answer generation model | Recorded per processing run |
-| `[chunking]` | `max_chars` | `2000` | Maximum characters per chunk | Affects chunks created after change; re-chunk to apply |
-| `[chunking]` | `overlap_chars` | `200` | Overlap between split chunks | As above |
+| `[chunking]` | `max_chars` | `2000` | Maximum characters per chunk | Re-run the chunk stage; changed documents are re-chunked and their embeddings dropped |
+| `[chunking]` | `overlap_chars` | `200` | Overlap between windows of a split unit; must be less than `max_chars` | As above |
 | `[ocr]` | `confidence_threshold` | `0.6` | mean OCR confidence below which the Tesseract fallback is attempted and the page is flagged for review | re-run the OCR stage to re-evaluate flags (served from cache) |
 | `[ocr]` | `min_text_chars` | `20` | Non-whitespace characters needed for a page to count as having a text layer | Affects future page routing |
 | `[ocr]` | `dpi` | `200` | Render resolution for OCR | Part of the OCR cache key; changes invalidate cached results |
@@ -1205,7 +1358,9 @@ These values are defined in code, not configuration, because they affect what th
 | `DOC_CLASSES` | `constants.py` | Valid document classes (must match the schema) |
 | `PIPELINE_VERSION` | `extract/ocr.py` | Bumped when OCR output handling changes in code; part of the OCR cache key |
 | `DEFAULT_MIN_TEXT_CHARS`, `DEFAULT_DPI` | `extract/pdf.py`, `extract/ocr.py` | Fallback values when a caller does not supply one; config values take precedence |
-| `CONTENT_ROUTES` | `constants.py` | Routes than may contain images requiring OCR |
+| `CONTENT_ROUTES` | `constants.py` | Routes whose documents have their content processed (OCR now; chunking and embedding from EPIC-4) |
+| `EXTERNAL_SYSTEMS` | `constants.py` | External system name per `doc_class` routed `external`; checked at startup (Section 7.4) |
+| `CHUNK_METHOD` | `chunking/chunker.py` | Identifies the chunking rules; stored on every chunk and bumped when the rules change (Section 6.4.3) |
 
 #### 10.2.3 Environment Variables
 
@@ -1323,7 +1478,7 @@ The evaluation is repeated whenever the embedding model, OCR engine, chunker, or
 | Entity misidentification (same name, different persons) | Risk | No automatic merging; alias proposals only |
 | GPU memory (4 GB) limits model size | Constraint | CPU inference for larger models; GPU for small models |
 | Court restrictions on storing disclosed or in camera material | Open | Confirm before ingestion; may affect storage location and encryption |
-| Bank statement tool interoperability | Open | Define the form of the `external_record` link |
+| Bank statement tool interoperability | Open | `external_record` is keyed on the source SHA-256 (Section 7.4); the tool's own identifier and `summary_date_range` remain to be defined |
 | Handling of privileged material | Open | Determine whether privileged items are tagged and excluded from cloud features |
 | Adoption of Kuzu | Open | Reassess if multi-hop queries become common |
 | Export formats for legal advisers | Open | Likely PDF chronologies and CSV |
@@ -1377,3 +1532,5 @@ gantt
 | v0.13 | 6.2, 6.3, 10.1 | Added extraction design (extractor base class, block model, page model, Word page-number decision); OCR flow, fallback rules, and cache; package layout |
 | v0.14 | 6.3.4, 7.2, 8.1, 8.1a, 8.3, 10.1, 10.2.1, 10.5 | Reflect move of OCR into PdfExtractor and incorporation of confidence threshold into OcrPage |
 | v0.15 | 8.15, 10.1, 10.2.2 | Implement batch OCR pipeline and CLI |
+| v0.16 | 7.4, 8.2, 10.1, 10.2.2, 13 | External records for `external`-routed documents (STORY-2.8); `EXTERNAL_SYSTEMS` code-level setting |
+| v0.17 | 6.4, 8.2, 8.4, 8.15, 10.1, 10.2 | Canonical text, structure map, chunker, chunk persistence, and chunk stage (STORY-4.1 to 4.4, 4.10) |

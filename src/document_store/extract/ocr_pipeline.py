@@ -14,30 +14,23 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from document_store.constants import CONTENT_ROUTES
 from document_store.extract.base import DEFAULT_MIN_TEXT_CHARS
 from document_store.extract.errors import ExtractionError
 from document_store.extract.image import ImageExtractor
 from document_store.extract.ocr import OcrCache, OcrEngine
 from document_store.extract.pdf import PdfExtractor
+from document_store.ingest.candidates import (
+    IMAGE_MIME_PREFIX,
+    PDF_MIME_TYPE,
+    Candidate,
+    find_original,
+    list_candidates,
+)
 from document_store.ingest.ocr_flags import FlagUpdate, record_ocr_pages
-from document_store.ingest.register import sha256_of
 
 log = logging.getLogger(__name__)
 
-PDF_MIME_TYPE = "application/pdf"
-IMAGE_MIME_PREFIX = "image/"
-
 EXPECTED_ERRORS = (ExtractionError, OSError, ValueError, RuntimeError, sqlite3.Error)
-
-
-@dataclass(frozen=True)
-class OcrCandidate:
-    document_id: int
-    title: str
-    source_file_id: int
-    sha256: str
-    mime_type: str
 
 
 @dataclass
@@ -59,48 +52,11 @@ class OcrSummary:
         }
 
 
-def list_candidates(conn: sqlite3.Connection) -> list[OcrCandidate]:
-    """Top-level PDF and image documents on a route that permits content processing."""
-    routes = sorted(CONTENT_ROUTES)
-    placeholders = ", ".join("?" for _ in routes)
-    rows = conn.execute(
-        "SELECT d.id AS document_id, d.title, s.id AS source_file_id, s.sha256, s.mime_type "
-        "FROM document d JOIN source_file s ON s.id = d.source_file_id "
-        f"WHERE d.parent_id IS NULL AND d.processing_route IN ({placeholders}) "
-        "AND (s.mime_type = ? OR s.mime_type LIKE ?) "
-        "ORDER BY d.id",
-        (*routes, PDF_MIME_TYPE, IMAGE_MIME_PREFIX + "%"),
-    ).fetchall()
-    return [
-        OcrCandidate(
-            document_id=row["document_id"],
-            title=row["title"] or f"document {row['document_id']}",
-            source_file_id=row["source_file_id"],
-            sha256=row["sha256"],
-            mime_type=row["mime_type"],
-        )
-        for row in rows
-    ]
-
-
-def find_original(conn: sqlite3.Connection, candidate: OcrCandidate) -> Path | None:
-    """Return a recorded location whose content still matches the registered hash."""
-    rows = conn.execute(
-        "SELECT path FROM source_file_location WHERE source_file_id = ? ORDER BY id",
-        (candidate.source_file_id,),
-    ).fetchall()
-    for row in rows:
-        path = Path(row["path"])
-        if path.is_file() and sha256_of(path) == candidate.sha256:
-            return path
-    return None
-
-
 def ocr_document(
     conn: sqlite3.Connection,
     engine: OcrEngine,
     cache: OcrCache,
-    candidate: OcrCandidate,
+    candidate: Candidate,
     path: Path,
     threshold: float,
     min_text_chars: int = DEFAULT_MIN_TEXT_CHARS,
@@ -146,7 +102,7 @@ def ocr_documents(
 ) -> OcrSummary:
     """OCR every candidate document. Per-document failures are recorded."""
     summary = OcrSummary()
-    candidates = list_candidates(conn)
+    candidates = list_candidates(conn, (PDF_MIME_TYPE, IMAGE_MIME_PREFIX))
     for position, candidate in enumerate(candidates, start=1):
         log.info("OCR check %d of %d: %s", position, len(candidates), candidate.title)
         try:

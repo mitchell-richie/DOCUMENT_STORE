@@ -21,7 +21,7 @@ def test_migrations_apply_to_empty_database(conn: sqlite3.Connection) -> None:
     assert applied == [
         "0001_initial.sql", "0002_fts.sql", "0003_document_ingest.sql",
         "0004_document_class_change.sql", "0005_unclassified_class.sql",
-        "0006_document_page_ocr.sql",
+        "0006_document_page_ocr.sql", "0007_document_date_source.sql",
         ]
 
     tables = {
@@ -35,7 +35,7 @@ def test_migrations_apply_to_empty_database(conn: sqlite3.Connection) -> None:
         "event_entity", "document", "chunk_fts_data", "chunk_fts_idx",
         "relationship", "email_message", "entity", "source_file",
         "entity_alias", "event_evidence", "message_participant",
-        "document_route_change",
+        "document_route_change", "document_date_change",
         ):
         assert expected in tables
 
