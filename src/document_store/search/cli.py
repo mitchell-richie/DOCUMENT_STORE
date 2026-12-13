@@ -177,8 +177,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         settings = load_settings(args.config)
+        model = settings.embedding_model()
         vector = VectorSettings(
-            model=settings.models.embedding, dimensions=settings.models.embedding_dimensions
+            model=model.name, dimensions=model.dimensions, query_prefix=model.query_prefix
         )
     except ConfigError as exc:
         print(f"configuration error: {exc}", file=sys.stderr)

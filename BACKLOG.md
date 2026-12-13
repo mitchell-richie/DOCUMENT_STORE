@@ -454,8 +454,8 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 *Acceptance criteria:*
 - [ ] Comparison report produced with retrieval results and timing
 - [ ] Default embedding model selected and recorded in config
-- [ ] Chunk text is embedded with the model's document prefix and queries with its query prefix; a model with no prefixes configured gets unchanged text (covered by tests)
-- [ ] The prefixes used are recorded in the embed run's `processing_run` parameters
+- [x] Chunk text is embedded with the model's document prefix and queries with its query prefix; a model with no prefixes configured gets unchanged text (covered by tests)
+- [x] The prefixes used are recorded in the embed run's `processing_run` parameters
 
 **STORY-4.7: Hybrid search service**
 

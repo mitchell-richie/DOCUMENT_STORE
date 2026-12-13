@@ -191,7 +191,7 @@ recorded in `processing_run` with a log file in `logs/`.
 | 1 | `uv run python -m document_store.ingest [path]` | Register, classify, and route files under `originals/` |
 | 2 | `uv run python -m document_store.extract.ocr_cli` | OCR image-only pages and flag low-confidence ones for review |
 | 3 | `uv run python -m document_store.chunking` | Build searchable chunks from every document on a content route |
-| 4 | `uv run python -m document_store.embedding [--limit N]` | Embed chunks that lack a vector for the configured model, through the LLM Gateway |
+| 4 | `uv run python -m document_store.embedding [--limit N] [--model NAME]` | Embed chunks that lack a vector for the configured model (or `--model`), through the LLM Gateway |
 
 Chunking uses OCR results from `cache/`, and OCRs any page not yet cached,
 so stage 2 is optional but avoids repeating OCR later. Documents routed
@@ -205,6 +205,18 @@ Embedding sends chunk text only to the LLM Gateway, in batches of
 the gateway becomes unavailable the stage exits with status 1 and a re-run
 continues where it stopped. Re-running after re-chunking embeds only the new
 chunks.
+
+Models trained with task prefixes have them set under
+`[embedding_models."<name>"]` in `config.toml`: `document_prefix` is put
+before each chunk's text when embedding, and `query_prefix` before the query
+when searching. A model with no entry gets unchanged text. Each embed run
+records the prefixes it used. Vectors made with different prefixes do not
+compare properly, so if a model's prefix changes after it has stored vectors,
+the embed stage stops (status 2) until its vector table
+(`chunk_embedding_<model>_<dimensions>`) is dropped and rebuilt, or the
+previous prefix is restored. `--model` embeds a model other than
+`models.embedding`, for comparison; it needs an `[embedding_models]` entry
+giving its `dimensions`. The stage prints its throughput in chunks per second.
 
 ## Searching
 
@@ -253,6 +265,93 @@ curl -s http://llm-gateway-api:8000/health   # expect: {"status": "ok"}
 
 If the gateway check fails, see `docs/troubleshooting.md` (network and DNS
 issues between the devcontainer and the gateway are the most common cause).
+
+## Search Evaluation
+
+The search evaluation checks whether search ranks the passage that answers each
+of a set of known queries in its top 5 results (STORY-10.2). Run it whenever
+the embedding model, chunker, or OCR settings change.
+
+### Query set
+
+The query set is real case material, so keep it outside the repository (for
+example in `benchmark-data/search/queries.toml`). It is a TOML file with 30 to
+50 queries; each names one or more passages that answer it:
+
+```toml
+[[query]]
+id = "q01"
+text = "When was the access issue first raised?"
+
+[[query.passage]]
+source = "correspondence/2023-04-12 letter.pdf"   # path under originals/
+page = 2                                          # optional, 1-based
+
+[[query.passage]]                                 # any listed passage counts
+source = "emails/2023-04-15 reply.eml"
+```
+
+A result matches a passage when it comes from that file and its pages include
+`page`. Leave out `page` for files without pages (emails, Word documents); any
+result from the file then matches. A `source` that is not in the database is
+reported as unresolved and the query is not counted.
+
+### Running
+
+```bash
+uv run python -m document_store.bench.search benchmark-data/search/queries.toml
+uv run python -m document_store.bench.search <queries.toml> --modes keyword
+uv run python -m document_store.bench.search <queries.toml> \
+    --model nomic-embed-text --output benchmark-data/search/nomic
+```
+
+All three search modes (hybrid, keyword, vector) are evaluated by default.
+`--model` evaluates an embedding model other than the configured one, provided
+it has an `[embedding_models]` entry in the config and the embedding stage has
+been run for it (`python -m document_store.embedding --model <name>`). The
+results also show the model's prefixes and its embedding throughput, taken
+from its recorded embed runs, so one run per model gives the comparison for
+choosing a default. Each run writes `results.md` (pass rate
+and mean reciprocal rank per mode, and failures with the rank at which the
+passage was found, if anywhere in the top 50) and `results.json` into the query
+set's folder or `--output`. A later run overwrites them.
+
+### Comparing embedding models
+
+To choose the default embedding model (for example `bge-m3` against
+`nomic-embed-text`):
+
+1. Make sure each model has an `[embedding_models]` entry in
+   `config/config.toml` with its dimensions and any prefixes (see
+   `config/config.example.toml`).
+2. Embed the corpus with each model not yet embedded. Each model has its own
+   vector table, so the configured model's vectors are untouched:
+
+   ```bash
+   uv run python -m document_store.embedding --model nomic-embed-text
+   ```
+
+3. Evaluate each model into its own folder, so neither run overwrites the
+   other:
+
+   ```bash
+   uv run python -m document_store.bench.search <queries.toml> --output <dir>/bge-m3
+   uv run python -m document_store.bench.search <queries.toml> \
+       --model nomic-embed-text --output <dir>/nomic-embed-text
+   ```
+
+4. Compare the two `results.md` files: pass rate and MRR for the vector and
+   hybrid modes (keyword results do not depend on the model), embedding
+   throughput, and seconds per query.
+5. Set the winner as `models.embedding` in `config/config.toml`, and set
+   `models.embedding_dimensions` to its dimensions. Record the outcome
+   (date, query set size, results per model, and the choice) in your own
+   notes.
+
+Embedding a whole corpus with a second model on CPU can take a long time;
+`--limit N` embeds a sample first to gauge the throughput. Finish embedding
+before evaluating: vector search only finds chunks that have a vector, so a
+partly embedded model scores lower than it should.
 
 ## OCR Benchmark
 
