@@ -1025,12 +1025,12 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 
 **STORY-12.1: Web framework and navigation**
 
-- FastAPI backend; frontend framework selected (Streamlit or HTMX)
+- Streamlit frontend calling the services in-process; no separate FastAPI backend (Architecture Section 4.3)
 - Navigation to search, timeline, threads, review, and Q&A
 
 *Acceptance criteria:*
-- [ ] Navigation links resolve
-- [ ] Application starts with one command
+- [x] Navigation links resolve
+- [x] Application starts with one command
 
 **STORY-12.2: Document viewer**
 
@@ -1045,7 +1045,7 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 - Server bound to `127.0.0.1` only
 
 *Acceptance criteria:*
-- [ ] Server unreachable from another host on the network
+- [x] Server unreachable from another host on the network
 
 ---
 
@@ -1109,6 +1109,6 @@ Scope: foundation plus the thinnest end-to-end slice through a single file type.
 | Classification rules for in camera material (folder, filename, or metadata) | STORY-2.3 | Case owner |
 | Applicable court restrictions on storage and processing | STORY-2.4, STORY-11.5 | Case owner and legal advisers |
 | External tool interface for bank statements. The `external_record` link is keyed on the source SHA-256 (STORY-2.8); the tool's own identifier and `summary_date_range` are still to be defined | STORY-4.10 | Case owner |
-| Frontend framework choice (Streamlit or HTMX) | STORY-12.1 | Architecture review |
+| Frontend framework choice (Streamlit or HTMX). Resolved: Streamlit, calling the services in-process with no separate FastAPI service (STORY-12.1; Architecture Section 4.3) | STORY-12.1 | Architecture review |
 | Default embedding and extraction models | STORY-4.6, STORY-6.12 | Benchmark results |
 | Threshold values (OCR confidence, gap days, chunk size) | STORY-3.9, STORY-5.9, STORY-4.2 | Evaluation results |

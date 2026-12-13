@@ -1,0 +1,26 @@
+# Streamlit settings for this project. Case material: nothing here may make
+# the app reachable from the network or contact outside servers.
+#
+# These values are fixed in code (src/document_store/web/options.py,
+# LOCKED_OPTIONS) and passed by `uv run document-store-web` as command-line
+# options, which take precedence over this file. This copy applies the same
+# settings to a direct `streamlit run` from the project directory and to
+# tests. tests/test_web_options.py checks that the two agree.
+
+[server]
+address = "127.0.0.1"
+allowedHosts = ["localhost", "127.0.0.1"]
+enableCORS = true
+enableXsrfProtection = true
+enableAgentApi = false
+headless = true
+showEmailPrompt = false
+
+[browser]
+gatherUsageStats = false
+serverAddress = "localhost"
+
+[client]
+allowedOrigins = []
+showErrorLinks = false
+toolbarMode = "minimal"

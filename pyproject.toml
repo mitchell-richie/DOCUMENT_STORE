@@ -4,8 +4,6 @@ version = "0.1.0"
 description = "Single-user, local-first case document management system"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "fastapi>=0.110",
-    "uvicorn>=0.29",
     "httpx>=0.27",
     "pillow>=10.0",
     "pydantic>=2.6",
@@ -16,7 +14,11 @@ dependencies = [
     "sqlite-vec>=0.1",
     "pathspec>=0.12",
     "pytesseract>=0.3",
+    "streamlit>=1.68,<2",
 ]
+
+[project.scripts]
+document-store-web = "document_store.web.launcher:main"
 
 [dependency-groups]
 dev = [
