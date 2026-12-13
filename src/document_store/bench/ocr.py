@@ -175,13 +175,10 @@ def main(argv: list[str] | None = None) -> int:
         "--limit",
         type=int,
         default=None,
-        help="The number of images to test",
-        )
+        help="benchmark at most this many images (default: all)",
+    )
     args = parser.parse_args(argv)
-    args.limit = 5
-    print(f"Only pulling {args.limit} images")
     items, skipped = discover_items(args.dataset, args.limit)
-    print(f"Pulled {len(items)} images")
     if skipped:
         print(f"skipped (no transcript): {', '.join(skipped)}", file=sys.stderr)
     if not items:
@@ -210,6 +207,5 @@ def main(argv: list[str] | None = None) -> int:
     print(markdown)
     return 0
 
-sys.argv = ['ocr.py', '~/test_pdfs/', '--limit', '5']
 if __name__ == "__main__":
     sys.exit(main())
