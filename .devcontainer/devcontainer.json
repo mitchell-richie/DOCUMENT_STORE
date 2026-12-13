@@ -15,7 +15,10 @@
     "source=document-store-paddle-cache,target=/root/.paddleocr,type=volume"
   ],
   "postCreateCommand": "uv sync",
-  "forwardPorts": [8000],
+  "forwardPorts": [8501],
+  "portsAttributes": {
+    "8501": { "label": "Document Store web app", "onAutoForward": "notify" }
+  },
   "customizations": {
     "vscode": {
       "extensions": [

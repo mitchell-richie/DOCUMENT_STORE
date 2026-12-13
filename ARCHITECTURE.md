@@ -125,7 +125,7 @@
 | PDF text extraction | `pymupdf` for native text layers; OCR for image-only pages | `pdfplumber` | Fast; avoids OCR where a text layer exists |
 | Word extraction | `python-docx`, with `docling` for complex layouts | LibreOffice conversion | Native, reliable |
 | Email ingestion | Google Takeout MBOX, parsed with Python `mailbox` | IMAP live sync, Gmail API | Offline, complete, no persistent credentials |
-| User interface | Local web application (FastAPI backend; Streamlit or HTMX frontend) | Desktop GUI (Qt), CLI only | Supports timeline and graph visualisation on localhost |
+| User interface | Local Streamlit application calling the services in-process, bound to `127.0.0.1` | FastAPI backend with Streamlit or HTMX frontend; desktop GUI (Qt); CLI only | Supports timeline and graph visualisation on localhost; one server to bind and secure |
 
 ### 4.2 Model Selection
 
@@ -154,6 +154,9 @@ LLM-based chunking is slow on this hardware and produces boundaries that are dif
 
 **SQLite edge tables rather than a graph database.**
 The principal queries are shallow: documents mentioning a person, emails sent by an organisation in a given period, events linked to an issue. A graph database becomes justified if multi-hop traversal becomes routine. The schema permits migration to Kuzu.
+
+**Streamlit calling services in-process rather than a separate API backend.**
+The application has one user on one machine, so an HTTP API between the pages and the services adds a second server to bind, secure, and forward without serving a second client. Pages call the service modules (for example `search.service.search()`) directly. Page images for the document viewer are rendered in-process and served by Streamlit itself. If a raw HTTP endpoint becomes necessary, Streamlit's ASGI `st.App` can mount additional routes on the same server and port. A separate service would also need its own `127.0.0.1` binding and test (STORY-12.3).
 
 ---
 
@@ -1174,6 +1177,8 @@ flowchart LR
 
 **Privacy rule:** log records contain file names, counts, identifiers, and timings. They never contain document text, quotations, or extracted content. This rule is enforced by a test that runs the ingestion CLI against fixture documents and asserts that fixture text does not appear in the log.
 
+**Web application:** pages follow the same rule; search queries, questions, snippets, and answers are never logged. The launcher logs the port, and the binding guard logs the refused address.
+
 **Level handling:** the root logger level is set for the duration of a run and restored afterwards, so logging does not depend on whether another library or test harness configured logging first.
 
 ---
@@ -1240,7 +1245,7 @@ flowchart TB
         end
 
         LLMNet{{llm_net<br/>external Docker network}}
-        WebApp[Web application<br/>127.0.0.1:8000]
+        WebApp[Web application, Streamlit<br/>127.0.0.1:8501]
     end
 
     Devc --- LLMNet
@@ -1298,13 +1303,21 @@ src/document_store/
 │   ├── persist.py         # idempotent chunk storage (6.4.4)
 │   ├── pipeline.py        # chunk stage over candidate documents
 │   └── cli.py             # python -m document_store.chunking
+├── web/
+│   ├── launcher.py        # uv run document-store-web; enforces 127.0.0.1 (STORY-12.3)
+│   ├── options.py         # LOCKED_OPTIONS: bind address and privacy settings
+│   ├── app.py             # Streamlit entry script: binding guard, navigation
+│   ├── guard.py           # refuses to serve on a non-loopback address
+│   ├── navigation.py      # page list
+│   ├── resources.py       # cached Settings; one database connection per page run
+│   └── views/             # one script per page
 └── ocr/
     ├── paddle.py          # PaddleOCR wrapper
     ├── tesseract.py       # Tesseract fallback
     └── lazy.py            # engine that loads models on first use
 ```
 
-**Layering:** `extract` depends on `ocr` and not the reverse; `ingest` depends on `db` and `constants` and not on `extract`; `chunking` depends on `extract`, `ingest`, and `db`. The extractor classes depend only on `ocr`. Entry-point modules (`ingest/cli.py`, `extract/ocr_cli.py`, `chunking/cli.py`) may import from any package.
+**Layering:** `extract` depends on `ocr` and not the reverse; `ingest` depends on `db` and `constants` and not on `extract`; `chunking` depends on `extract`, `ingest`, and `db`. The extractor classes depend only on `ocr`. Entry-point modules (`ingest/cli.py`, `extract/ocr_cli.py`, `chunking/cli.py`) may import from any package. `web` is an entry point in the same sense: its pages call the service modules in-process, and nothing imports from `web`.
 
 ### 10.1.1 File Layout
 
@@ -1361,6 +1374,7 @@ These values are defined in code, not configuration, because they affect what th
 | `CONTENT_ROUTES` | `constants.py` | Routes whose documents have their content processed (OCR now; chunking and embedding from EPIC-4) |
 | `EXTERNAL_SYSTEMS` | `constants.py` | External system name per `doc_class` routed `external`; checked at startup (Section 7.4) |
 | `CHUNK_METHOD` | `chunking/chunker.py` | Identifies the chunking rules; stored on every chunk and bumped when the rules change (Section 6.4.3) |
+| `LOCKED_OPTIONS` | `web/options.py` | Streamlit bind address (`127.0.0.1`) and privacy settings; passed by the launcher as command-line options and mirrored in `.streamlit/config.toml` (Section 11) |
 
 #### 10.2.3 Environment Variables
 
@@ -1368,6 +1382,7 @@ These values are defined in code, not configuration, because they affect what th
 |----------|--------|---------|
 | `LLM_GATEWAY_KEY` | `.env` or host environment | Authenticates requests to the LLM Gateway; never written to `config.toml` |
 | `OLLAMA_MODELS` | Gateway stack | Location of Ollama model files (E: drive) |
+| `DOCUMENT_STORE_CONFIG` | Set by the web launcher | Absolute path of the configuration file, for the web application's pages; not set by hand |
 
 #### 10.2.4 Secrets
 
@@ -1432,7 +1447,8 @@ Email (MBOX) imports are handled as a separate ingestion path (EPIC-5) and are n
 
 | Risk | Mitigation |
 |------|-----------|
-| Exposure on a network | Web application bound to `127.0.0.1` only |
+| Exposure on a network | Web application bound to `127.0.0.1` only. The launcher accepts no Streamlit options, passes the address as a command-line option (which outranks config files), refuses a conflicting `STREAMLIT_*` environment variable, and re-checks the resolved settings before starting; the app refuses to serve if started on any other address. Tested by connecting through the machine's non-loopback address |
+| Web application contacting outside servers | Usage statistics, email prompt, external error links, and the external IP lookup disabled; no remote page icons (`web/options.py`) |
 | Data leaving the machine | Local models by default; cloud calls gated by document class and logged |
 | In camera material exposed to cloud services | `local_only` route; cloud disabled for this class regardless of settings |
 | Misclassification of in camera material | Unclassified documents default to `local_only`; classification is reviewable |

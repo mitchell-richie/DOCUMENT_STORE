@@ -12,7 +12,9 @@ for multi-user or production deployment.
 
 Phase 2 (EPIC-4: chunking, search, and embeddings) in progress: ingestion,
 OCR, chunking, embedding, and hybrid search with filters work from the command
-line. See `ARCHITECTURE.md` and `BACKLOG.md` for the full design and task list.
+line. The local web application (EPIC-12) has its navigation shell; its pages
+are placeholders until their stories are done. See `ARCHITECTURE.md` and
+`BACKLOG.md` for the full design and task list.
 
 ## Requirements
 
@@ -252,6 +254,76 @@ Filters narrow the search before ranking; all given filters must pass:
 uv run python -m document_store.search "deposit" --class correspondence --from 2024-01-01 --include-undated
 ```
 
+## Web Application
+
+A local Streamlit app with pages for Search, Timeline, Threads, Review, and
+Q&A. So far only the navigation exists: each page says which story will fill
+it in. Search in the browser comes with STORY-4.9.
+
+### Starting it
+
+From the project root, inside the devcontainer:
+
+```bash
+uv run document-store-web                     # http://localhost:8501
+uv run document-store-web --port 8502         # another port
+uv run document-store-web --config other.toml # another configuration file
+```
+
+The launcher checks the configuration and that the database exists before it
+starts (exit status 2 if either is wrong). Stop it with Ctrl+C. Pages read
+the database directly; there is no separate API server.
+
+### Opening it from the host browser
+
+The server listens on `127.0.0.1` inside the container. VS Code's port
+forwarding still reaches it, because VS Code connects from its own server
+process inside the container:
+
+1. Start the app as above. Port 8501 is listed in `forwardPorts` in
+   `.devcontainer/devcontainer.json`, so VS Code forwards it when you reopen
+   the folder in the container. If you start it on another port, VS Code
+   usually offers to forward it; otherwise add the port in the **Ports**
+   panel.
+2. Open `http://localhost:8501` in the host browser, or click the globe icon
+   next to the port in the **Ports** panel.
+
+VS Code binds the forwarded port to `localhost` on the host, so the app is
+not exposed on the host's network either. Keep it that way:
+
+- Leave the VS Code setting `remote.localPortHost` at its default
+  (`localhost`); `allInterfaces` would expose the app to the network.
+- Don't publish the port with Docker (`-p`, `appPort`, or `ports:` in a
+  compose file). A published port can't reach a server listening on
+  `127.0.0.1` inside the container anyway, and making it work would mean
+  listening on every interface.
+
+### Local only
+
+Case material is shown in this app, so it is locked to this machine
+(STORY-12.3):
+
+- **Bound to 127.0.0.1.** The launcher accepts only `--config` and `--port`;
+  a Streamlit option such as `--server.address` is an error. It passes the
+  bind address and the privacy settings below to Streamlit as command-line
+  options, which take precedence over any Streamlit config file. It refuses
+  to start if a `STREAMLIT_*` environment variable asks for a different value
+  for one of them, for example `STREAMLIT_SERVER_ADDRESS=0.0.0.0`. If the app
+  is started some other way (for example `streamlit run` with
+  `--server.address 0.0.0.0`), the first page load shows an error instead
+  of content and the server shuts itself down.
+- **Nothing sent out.** Usage statistics are off, the first-run email
+  prompt is skipped, error messages carry no search links, and the Deploy
+  menu is hidden. Streamlit's lookup of the machine's external IP address
+  (at `checkip.amazonaws.com`) is disabled.
+- **Browser protections.** Only `localhost` and `127.0.0.1` are accepted as
+  host names, against DNS rebinding. CORS and XSRF protection stay on.
+
+The settings are fixed in `src/document_store/web/options.py` and repeated
+in `.streamlit/config.toml`, which applies them to any Streamlit run from
+the project directory. A test checks that the two agree. They are safety
+settings: change them in code, not by configuration.
+
 ## Verifying the Setup
 
 Run these inside the devcontainer terminal:
@@ -434,6 +506,7 @@ where possible.
 ```
 DOCUMENT_STORE/
 ├── .devcontainer/        # Devcontainer build and configuration
+├── .streamlit/           # Web application settings (local-only; see Web Application)
 ├── src/document_store/   # Application package
 ├── tests/                # Automated tests
 ├── config/                # Configuration templates (config.toml is local-only)
