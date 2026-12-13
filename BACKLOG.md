@@ -389,7 +389,7 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 | STORY-4.3 | Chunk persistence and offsets | P0 | S | STORY-4.2, STORY-1.4 |
 | STORY-4.4 | FTS5 indexing | P0 | S | STORY-4.3 |
 | STORY-4.5 | Embedding generation via Ollama | P0 | M | STORY-4.3, STORY-1.5 |
-| STORY-4.6 | Embedding model comparison | P1 | M | STORY-4.5 |
+| STORY-4.6 | Embedding model comparison | P1 | M | STORY-4.5, STORY-10.1, STORY-10.2 |
 | STORY-4.7 | Hybrid search service | P0 | M | STORY-4.4, STORY-4.5 |
 | STORY-4.8 | Search filters | P1 | M | STORY-4.7 |
 | STORY-4.9 | Search interface (minimal) | P1 | M | STORY-4.7, STORY-12.1 |

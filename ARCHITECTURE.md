@@ -1,6 +1,6 @@
 # Case Document Management System: Architecture
 
-**Status:** Draft v0.7
+**Status:** Draft v0.18
 
 **Scope:** Single-user, local-first system for managing, searching, and analysing documents and communications relating to an ongoing court case.
 
@@ -28,9 +28,11 @@
 
 **Changes from v0.14** Implement batch OCR pipeline and CLI
 
+**Changes from v0.15** Documents on the `external` route receive an `external_record` at ingestion and on reclassification (STORY-2.8). Adds `EXTERNAL_SYSTEMS` and the startup check that every class routed `external` has a named system.
+
 **Changes from v0.16** Structure detection, the chunker, chunk persistence, and the chunking stage are implemented (STORY-4.1 to 4.4, 4.10). Adds the canonical text and structure map design (Section 6.4), the `chunking` package, and the `chunk` run stage.
 
-**Changes from v0.15** Documents on the `external` route receive an `external_record` at ingestion and on reclassification (STORY-2.8). Adds `EXTERNAL_SYSTEMS` and the startup check that every class routed `external` has a named system.
+**Changes from v0.17** Embedding (STORY-4.5), hybrid search (STORY-4.7), search filters (STORY-4.8), removal of derived data when a document leaves a content route (STORY-4.11), and document dates (STORY-4.12) are implemented. Updates Section 8.5 and adds the search implementation to Section 8.11; adds the leaving-a-content-route rule to Section 7.3.1; adds `doc_date_source` and `document_date_change` to Section 7.2 and the date rules in Section 7.3.3.
 
 ---
 

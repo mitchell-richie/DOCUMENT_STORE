@@ -10,8 +10,9 @@ for multi-user or production deployment.
 
 ## Status
 
-Early development (EPIC-1: project foundation). See `docs/architecture.md`
-and `docs/backlog.md` for the full design and task list.
+Phase 2 (EPIC-4: chunking, search, and embeddings) in progress: ingestion,
+OCR, chunking, embedding, and hybrid search with filters work from the command
+line. See `ARCHITECTURE.md` and `BACKLOG.md` for the full design and task list.
 
 ## Requirements
 
