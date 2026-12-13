@@ -155,6 +155,23 @@ uv run python -m document_store.ingest.review_cli reclassify <id> <class> --reas
 If acknowledgment is needed and not given, the command prints a warning and
 makes no change.
 
+### Document dates
+
+Search can filter by date, but only documents with a date match. List the
+undated ones, and set a date where you know it:
+
+```bash
+uv run python -m document_store.ingest.review_cli undated
+uv run python -m document_store.ingest.review_cli set-date <id> 2024-05-03 --reason "date in the letterhead"
+uv run python -m document_store.ingest.review_cli set-date <id> --clear --reason "<why>"
+```
+
+Email messages get their date from when they were sent, once email import
+exists (EPIC-5). A date you set by hand always takes precedence, and clearing
+it restores the email date. Every change is recorded in
+`document_date_change`. No date is guessed from document text or file
+details.
+
 ### Effects of reclassification
 
 - The document's class and route change. Its title does not change.
@@ -213,7 +230,7 @@ Filters narrow the search before ranking; all given filters must pass:
 
 | Flag | Keeps |
 |------|-------|
-| `--from YYYY-MM-DD`, `--to YYYY-MM-DD` | Documents dated in the range (inclusive). Undated documents are left out unless `--include-undated` is given; no document has a date yet |
+| `--from YYYY-MM-DD`, `--to YYYY-MM-DD` | Documents dated in the range (inclusive). Undated documents are left out unless `--include-undated` is given; see [Document dates](#document-dates) |
 | `--class DOC_CLASS` (repeatable) | Documents of any of the given classes |
 | `--entity ENTITY_ID` (repeatable) | Documents that mention every given entity, ignoring rejected mentions |
 | `--min-ocr-confidence 0-1` | Chunks with at least this OCR confidence; chunks with no OCR text always pass |

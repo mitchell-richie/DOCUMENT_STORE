@@ -26,7 +26,7 @@ COMPANY = 2
 # id: (doc_class, route, doc_date, ocr_confidence of its "deposit" chunk)
 DOCUMENTS = {
     1: ("correspondence", "standard", "2024-03-10", None),
-    2: ("court_filing", "standard", "2024-06-01T09:30:00", 0.9),
+    2: ("court_filing", "standard", "2024-06-01", 0.9),
     3: ("receipt", "local_only", None, 0.3),
     4: ("correspondence", "standard", "2023-12-31", 0.5),
     5: ("correspondence", "external", "2024-03-10", None),  # never searchable
@@ -76,8 +76,12 @@ def corpus(conn: sqlite3.Connection) -> sqlite3.Connection:
         )
         conn.execute(
             "INSERT INTO document (id, source_file_id, title, doc_class, processing_route, "
-            "doc_date, created_at) VALUES (?, ?, ?, ?, ?, ?, '2025-01-01T00:00:00+00:00')",
-            (document_id, document_id, f"doc {document_id}", doc_class, route, doc_date),
+            "doc_date, doc_date_source, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, '2025-01-01T00:00:00+00:00')",
+            (
+                document_id, document_id, f"doc {document_id}", doc_class, route, doc_date,
+                "manual" if doc_date else None,
+            ),
         )
         chunk = _insert_chunk(conn, document_id, 0, "The deposit was withheld.", confidence)
         vectors[chunk] = [1.0, 0.0, document_id / 10]
@@ -111,7 +115,7 @@ def _documents(conn: sqlite3.Connection, mode: str, filters: SearchFilters, **kw
 CASES = {
     "no filters": (SearchFilters(), {1, 2, 3, 4}),
     "date from": (SearchFilters(date_from="2024-01-01"), {1, 2}),
-    "date to includes a timestamp on that day": (SearchFilters(date_to="2024-06-01"), {1, 2, 4}),
+    "date to is inclusive": (SearchFilters(date_to="2024-06-01"), {1, 2, 4}),
     "date range": (SearchFilters(date_from="2024-01-01", date_to="2024-03-31"), {1}),
     "single day": (SearchFilters(date_from="2023-12-31", date_to="2023-12-31"), {4}),
     "date range with undated": (

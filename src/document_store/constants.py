@@ -43,3 +43,13 @@ CONTENT_ROUTES = frozenset({"local_only", "standard"})
 EXTERNAL_SYSTEMS: dict[str, str] = {
     "financial_statement": "bank_statement_tool",
 }
+
+# Sources of document.doc_date, with precedence: a date from a higher source
+# is never replaced by one from a lower source. Must match the CHECK
+# constraints in migration 0007.
+DATE_SOURCE_PRECEDENCE: dict[str, int] = {
+    "manual": 2,
+    "email_sent_at": 1,
+}
+
+DATE_SOURCES = frozenset(DATE_SOURCE_PRECEDENCE)

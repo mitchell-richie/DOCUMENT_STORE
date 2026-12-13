@@ -590,7 +590,7 @@ erDiagram
 |-------|---------|------------------|-------------|
 | `source_file` | One row per unique file content | id, sha256, size_bytes, mime_type, imported_at | `sha256` unique |
 | `source_file_location` | Each path at which a file was found | id, source_file_id, path, first_seen_at | `path` unique; cascades from `source_file` |
-| `document` | Logical document (a PDF, a Word file, an email message, or an attachment) | id, source_file_id, parent_id, title, doc_class, processing_route, doc_date, low_confidence, created_at | `doc_class` and `processing_route` restricted to defined values; `parent_id` supports attachments |
+| `document` | Logical document (a PDF, a Word file, an email message, or an attachment) | id, source_file_id, parent_id, title, doc_class, processing_route, doc_date, doc_date_source, low_confidence, created_at | `doc_class` and `processing_route` restricted to defined values; `parent_id` supports attachments; `doc_date` and `doc_date_source` set together, `doc_date` as `YYYY-MM-DD` (Section 7.3.3) |
 | `external_record` | Pointer to a record held by another tool (e.g. bank statement categorisation) | id, document_id, external_system, external_id, summary_date_range | `(external_system, external_id)` unique |
 | `chunk` | Citable text unit | id, document_id, ordinal, page_start, page_end, text, char_start, char_end, chunk_method, ocr_confidence | `(document_id, ordinal)` unique; `char_end >= char_start`; `ocr_confidence` between 0 and 1 |
 | `chunk_embedding_<model>_<dimensions>` | One vec0 table per embedding model and dimension, e.g. chunk_embedding_bge_m3_1024 | chunk_id (primary key), embedding (fixed-length float vector) | A model or dimension change creates a new table rather than mixing incompatible vectors. |
@@ -610,6 +610,7 @@ erDiagram
 | `schema_migrations` | Applied migration versions | version, name, applied_at | Managed by the migration runner |
 | `document_route_change` | Audit trail for every change to a document's processing route | id, document_id, from_route, to_route, change_kind, is_downgrade, risk_acknowledged, reason, changed_at | `change_kind` is `automatic` or `manual`; `from_route`/`to_route` restricted to the routes in Section 7.3.1 |
 | `document_page_ocr` | Per-page OCR confidence and review state (STORY-3.9). document.low_confidence is derived from this table. |  id, document_id, page_number, engine, engine_tag, mean_confidence, low_confidence, recorded_at, reviewed_at, review_note | (document_id, page_number) unique and a cascade from document |
+| `document_date_change` | Audit trail for every change to a document's date (STORY-4.12) | id, document_id, from_date, from_source, to_date, to_source, reason, changed_at | Sources restricted to those in Section 7.3.3; cascades from `document` |
 
 > `document` carries a partial unique index, `idx_document_source_top_level`, on `source_file_id` where `parent_id IS NULL`. This guarantees exactly one top-level document per source file; attachments and email messages are children via `parent_id` and are not constrained by this index (EPIC-5).
 
@@ -662,6 +663,23 @@ Processing routes are ranked by restrictiveness, most restrictive first:
 - `unclassified` is the system default. It is never a valid target for a manual reclassification.
 - `other` is a reviewed decision. Documents stay in `other` until a reviewer changes them, and they do not appear in the unclassified review list.
 - The default route for `unclassified` is `local_only`, so unreviewed material is never cloud-eligible.
+
+### 7.3.3 Document Dates
+
+`document.doc_date` is the date a document was written or sent, as `YYYY-MM-DD`. `document.doc_date_source` records where it came from; the two are set together or not at all (enforced by a `CHECK` constraint). Sources, highest precedence first:
+
+| Precedence | Source | Set by |
+|------------|--------|--------|
+| 2 | `manual` | The user: `review_cli set-date <id> <YYYY-MM-DD> --reason "..."`. Never replaced automatically |
+| 1 | `email_sent_at` | `ingest/dates.py: apply_email_dates`, from the date part of `email_message.sent_at`. Email persistence (STORY-5.2) calls it after storing messages |
+
+**Rules:**
+
+- **Source of truth.** The precedence is defined in code (`DATE_SOURCE_PRECEDENCE` in `constants.py`). The `CHECK` constraints in migration 0007 must list the same sources; `tests/test_dates.py` checks this.
+- **Precedence.** An automatic source never replaces a date from a higher source. Clearing a manual date (`set-date <id> --clear`) restores the email date, if there is one.
+- **Audit.** Every change, manual or automatic, is recorded in `document_date_change` with the previous and new date and source, and a reason.
+- **No guessed dates.** Dates are not taken from document text, filenames, or PDF metadata. In the corpus, text dates are mostly of events the document refers to (spanning several years per document), no filename carries a date, and PDF creation dates record when the file was produced (browser print, Word export, phone scan). EPIC-6 extraction may later propose a date for each document, for review before it is applied.
+- **Email day boundary.** The date part of `sent_at` is taken as stored. `sent_at` is in UTC (STORY-5.2), so a message sent late in the evening west of UTC, or early in the morning east of it, can carry the neighbouring day; a manual date corrects it. The case is handled from Ireland (UTC in winter, UTC+1 in summer), so for locally sent mail this affects only messages sent between midnight and 1am Irish summer time, and the UTC date is kept.
 
 ### 7.4 Design Notes
 
@@ -1041,7 +1059,7 @@ The search service (`search/service.py`, command `python -m document_store.searc
 
   | Filter | Keeps | Notes |
   |--------|-------|-------|
-  | Date range (`date_from`, `date_to`) | Documents whose `doc_date` falls in the range, bounds inclusive | Compared on the date part, so a timestamp on the `date_to` day is in range. Undated documents are excluded unless `include_undated` is set. Nothing sets `doc_date` yet (STORY-4.12) |
+  | Date range (`date_from`, `date_to`) | Documents whose `doc_date` falls in the range, bounds inclusive | Undated documents are excluded unless `include_undated` is set. How dates are set is in Section 7.3.3 |
   | `doc_classes` | Documents of any listed class | |
   | `entity_ids` | Every chunk of a document with a mention of each listed entity | Proposed, confirmed, and edited mentions count; rejected ones do not. Document-level, so passages that refer to the entity indirectly are kept |
   | `min_ocr_confidence` | Chunks whose `ocr_confidence` is at least the threshold | Chunks with no OCR text (null) always pass |

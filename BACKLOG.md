@@ -506,13 +506,13 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 **STORY-4.12: Populate document dates**
 
 - Nothing sets `document.doc_date`, so the search date filter (STORY-4.8) excludes every document unless undated ones are included
-- Set `doc_date` for each document from its most reliable source: `sent_at` for email messages (EPIC-5); for other documents, a method to be decided (e.g. a date in the text near the start, or the filename)
+- Set `doc_date` for each document from its most reliable source: `sent_at` for email messages (EPIC-5); manual entry for other documents. Text, filename, and PDF metadata dates were assessed and rejected as unreliable (Architecture 7.3.3)
 - Record where each date came from, so a derived date can be told from a confirmed one
 
 *Acceptance criteria:*
-- [ ] Email documents have `doc_date` equal to the date part of `sent_at`
-- [ ] Each document date records its source
-- [ ] A date-filtered search over fixture documents returns dated documents without `--include-undated`
+- [x] Email documents have `doc_date` equal to the date part of `sent_at`
+- [x] Each document date records its source
+- [x] A date-filtered search over fixture documents returns dated documents without `--include-undated`
 
 ---
 
@@ -545,9 +545,12 @@ CREATE UNIQUE INDEX idx_document_source_top_level
 
 - Creates `document` and `email_message` records with `Message-ID`, `In-Reply-To`, `References`, `sent_at`, from, to, cc, subject
 
+- Calls `apply_email_dates` (STORY-4.12) after storing messages, so email documents get their `doc_date`
+
 *Acceptance criteria:*
 - [ ] Every message in fixture has a corresponding `email_message` row
 - [ ] `sent_at` is stored in UTC with original timezone retained
+- [ ] Every message with a `sent_at` has `doc_date` set from it, with source `email_sent_at`
 
 **STORY-5.3: Message deduplication**
 

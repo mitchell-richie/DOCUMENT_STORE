@@ -10,6 +10,7 @@ from pathlib import Path
 from document_store.config import ConfigError, load_settings
 from document_store.db.connection import connect
 from document_store.db.migrate import migrate
+from document_store.ingest.dates import list_undated, set_manual_date
 from document_store.ingest.documents import DOWNGRADE_WARNING, RiskAcknowledgementRequired
 from document_store.ingest.ocr_flags import list_flagged, mark_reviewed
 from document_store.ingest.review import list_unclassified, reclassify
@@ -74,6 +75,33 @@ def _mark_ocr_reviewed(conn: sqlite3.Connection, args: argparse.Namespace) -> in
     return EXIT_OK
 
 
+def _list_undated(conn: sqlite3.Connection) -> int:
+    documents = list_undated(conn)
+    if not documents:
+        print("No undated documents.")
+    for doc in documents:
+        print(f"{doc.document_id}\t{doc.doc_class}\t{doc.title}")
+    return EXIT_OK
+
+
+def _set_date(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    try:
+        changed = set_manual_date(
+            conn, args.document_id, None if args.clear else args.date, args.reason
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    if not changed:
+        print("no change")
+    elif args.clear:
+        print("manual date cleared")
+    else:
+        print("date set")
+    return EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Review documents.")
     parser.add_argument("--config", type=Path, default=Path("config/config.toml"))
@@ -102,7 +130,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     reviewed.add_argument("--note", help="optional note on what was checked")
 
+    commands.add_parser("undated", help="list documents with no date")
+
+    set_date = commands.add_parser(
+        "set-date", help="set a document's date by hand, or clear a manual date"
+    )
+    set_date.add_argument("document_id", type=int)
+    set_date.add_argument("date", nargs="?", metavar="YYYY-MM-DD")
+    set_date.add_argument(
+        "--clear", action="store_true", help="remove the manual date; an email date returns"
+    )
+    set_date.add_argument("--reason", required=True)
+
     args = parser.parse_args(argv)
+    if args.command == "set-date" and (args.date is None) == (not args.clear):
+        set_date.error("give either a date or --clear")
 
     try:
         settings = load_settings(args.config)
@@ -120,6 +162,10 @@ def main(argv: list[str] | None = None) -> int:
             return _reclassify(conn, router, args)
         if args.command == "ocr-list":
             return _list_ocr(conn)
+        if args.command == "undated":
+            return _list_undated(conn)
+        if args.command == "set-date":
+            return _set_date(conn, args)
         return _mark_ocr_reviewed(conn, args)
     finally:
         conn.close()

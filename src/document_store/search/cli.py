@@ -75,8 +75,11 @@ def _print_text(results: list[SearchResult]) -> None:
         return
     for number, result in enumerate(results, start=1):
         title = result.document_title or f"document {result.document_id}"
+        dated = (
+            f", dated {result.doc_date} ({result.doc_date_source})" if result.doc_date else ""
+        )
         print(
-            f"{number}. {title} (document {result.document_id}, {result.doc_class}), "
+            f"{number}. {title} (document {result.document_id}, {result.doc_class}{dated}), "
             f"page {_pages(result)}"
         )
         line = (

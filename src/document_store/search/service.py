@@ -143,6 +143,8 @@ class SearchResult:
     document_id: int
     document_title: str | None
     doc_class: str
+    doc_date: str | None
+    doc_date_source: str | None
     page_start: int | None
     page_end: int | None
     char_start: int
@@ -182,13 +184,13 @@ def filter_clause(filters: SearchFilters) -> tuple[str, list[object]]:
     params: list[object] = [*routes]
 
     if filters.date_from is not None or filters.date_to is not None:
-        # Compare the date part only, so a stored timestamp on date_to's day is in range.
+        # doc_date is always YYYY-MM-DD (migration 0007), so text comparison orders dates.
         in_range = ["d.doc_date IS NOT NULL"]
         if filters.date_from is not None:
-            in_range.append("substr(d.doc_date, 1, 10) >= ?")
+            in_range.append("d.doc_date >= ?")
             params.append(filters.date_from)
         if filters.date_to is not None:
-            in_range.append("substr(d.doc_date, 1, 10) <= ?")
+            in_range.append("d.doc_date <= ?")
             params.append(filters.date_to)
         condition = " AND ".join(in_range)
         if filters.include_undated:
@@ -363,7 +365,7 @@ def _results(
         row["id"]: row
         for row in conn.execute(
             "SELECT c.id, c.document_id, c.page_start, c.page_end, c.char_start, c.char_end, "
-            "c.ocr_confidence, c.text, d.title, d.doc_class "
+            "c.ocr_confidence, c.text, d.title, d.doc_class, d.doc_date, d.doc_date_source "
             "FROM chunk c JOIN document d ON d.id = c.document_id "
             f"WHERE c.id IN ({_placeholders(len(ids))})",
             ids,
@@ -384,6 +386,8 @@ def _results(
                 document_id=row["document_id"],
                 document_title=row["title"],
                 doc_class=row["doc_class"],
+                doc_date=row["doc_date"],
+                doc_date_source=row["doc_date_source"],
                 page_start=row["page_start"],
                 page_end=row["page_end"],
                 char_start=row["char_start"],
